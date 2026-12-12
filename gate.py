@@ -6,6 +6,7 @@ Agents push request tags to the fork; this runs in GitHub Actions (gate.yml) and
   publish           mirror upstream main to the fork, post comment/ tags, publish or reject the picked tag
   review DIR TAG    print what review() finds in a local clone (for testing)
   failed-tests DIR  JSON list of the tests gradle recorded as failed under DIR
+  failed-tasks DIR LOG  JSON list of the tasks LOG reports as failed, less test tasks DIR's JUnit XML explains
 """
 import json
 import os
@@ -227,30 +228,57 @@ def gh(*args, body=None):
     return r.stdout
 
 
-def failed_tests(root):
-    """Test ids with a <failure> or <error> in the JUnit XML gradle wrote under root."""
+def junit_failures(root):
+    """(gradle task path, test id) per <failure> or <error> in the JUnit XML gradle wrote under root."""
     import glob
     import xml.etree.ElementTree as ET
-    out = set()
     for f in glob.glob(os.path.join(root, "**/build/test-results/**/*.xml"), recursive=True):
+        # <module dir>/build/test-results/<task>/x.xml; settings.gradle.kts names a module dir `pack` `<parent>-pack`.
+        head, _, rest = ("/" + os.path.relpath(f, root).replace(os.sep, "/")).partition("/build/test-results/")
+        parts = head.strip("/").split("/") if head.strip("/") else []
+        if len(parts) > 1 and parts[-1] == "pack":
+            parts[-1] = f"{parts[-2]}-pack"
+        task = ":" + ":".join(parts + [rest.split("/")[0]])
         for case in ET.parse(f).iter("testcase"):
             if case.find("failure") is not None or case.find("error") is not None:
-                out.add(f"{case.get('classname')}.{case.get('name')}")
-    return sorted(out)
+                yield task, f"{case.get('classname')}.{case.get('name')}"
 
 
-def check_fails(outcomes, baseline):
+def failed_tests(root):
+    """Test ids with a <failure> or <error> in the JUnit XML gradle wrote under root."""
+    return sorted({test for _task, test in junit_failures(root)})
+
+
+TASK_FAILED = re.compile(r"^> Task (:\S+) FAILED$|Execution failed for task '(:[^']+)'", re.M)
+
+
+def failed_tasks(root, log):
+    """Tasks the gradle log reports as failed, first first, except test tasks whose JUnit XML records a failure:
+    check_fails() judges those by test id. What's left (a compile error, a test JVM that died) has no test id."""
+    explained = {task for task, _test in junit_failures(root)}
+    with open(log, errors="replace") as f:
+        found = dict.fromkeys(a or b for a, b in TASK_FAILED.findall(f.read()))
+    return [t for t in found if t not in explained]
+
+
+def check_fails(outcomes, baseline, baseline_tasks=()):
     """Failed checks from the checks job's step outcomes. Tests fail only on failures that upstream main
-    (baseline: its failed test ids, or None when the baseline job didn't finish) doesn't have too."""
+    (baseline: its failed test ids, or None when the baseline job didn't finish) doesn't have too. A failed task
+    without JUnit failures always fails; baseline_tasks only notes that upstream main fails it too."""
     outcomes = dict(outcomes)
     failed = json.loads(outcomes.pop("failed-tests", "") or "[]")
+    tasks = json.loads(outcomes.pop("failed-tasks", "") or "[]")
     tests = outcomes.pop("tests", "skipped")
     fails = [f"{k} {v}" for k, v in sorted(outcomes.items()) if v != "success"]
     if tests == "skipped" and outcomes.get("assemble") == "success":
         fails.append("tests skipped")
     elif tests not in ("success", "skipped"):
+        if tasks:
+            fails.append(f"task {tasks[0]} failed without test results" + (f" (+{len(tasks) - 1})" if len(tasks) > 1 else "")
+                         + ("; upstream main fails it too" if tasks[0] in baseline_tasks else ""))
         if not failed:
-            fails.append("tests failure (no test results)")
+            if not tasks:
+                fails.append("tests failure (no test results)")
         elif baseline is None:
             fails.append(NO_BASELINE)
         elif new := sorted(set(failed) - set(baseline)):
@@ -309,9 +337,11 @@ def publish():
                 print(f"{tag} moved since the checks ran; the next run checks it")
                 return
             outcomes = json.loads(os.environ.get("CHECKS") or "{}")
-            base = json.loads(os.environ.get("BASELINE_FAILED") or "null") if os.environ.get("BASELINE_RESULT") == "success" else None
+            base_ok = os.environ.get("BASELINE_RESULT") == "success"
+            base = json.loads(os.environ.get("BASELINE_FAILED") or "null") if base_ok else None
+            base_tasks = json.loads(os.environ.get("BASELINE_TASKS") or "[]") if base_ok else []
             fails = review(repo, tag)
-            checks = check_fails(outcomes, base)
+            checks = check_fails(outcomes, base, base_tasks)
             # A job died (runner lost, 60 min timeout). Retry once; the marker has its own context so the reviewer
             # and precheck, which read gate/<tag> only, keep waiting.
             retried = any(s["context"] == f"gate/retry/{tag}" for s in json.loads(gh("api", f"repos/{FORK}/commits/{sha}/statuses")))
@@ -406,6 +436,8 @@ if __name__ == "__main__":
         sys.exit(1 if fails else 0)
     elif cmd == "failed-tests" and len(sys.argv) == 3:
         print(json.dumps(failed_tests(sys.argv[2])))
+    elif cmd == "failed-tasks" and len(sys.argv) == 4:
+        print(json.dumps(failed_tasks(sys.argv[2], sys.argv[3])))
     elif cmd == "quest-keys" and len(sys.argv) == 4:
         print(",".join(quest_key_fails(sys.argv[2], sys.argv[3])))
     else:

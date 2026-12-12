@@ -35,6 +35,7 @@ jobs:
     timeout-minutes: 60
     outputs:
       failed: ${{ steps.tests.outputs.failed }}
+      tasks: ${{ steps.tests.outputs.tasks }}
     env:
       TAG: ${{ needs.pick.outputs.tag }}
       SHA: ${{ needs.pick.outputs.sha }}
@@ -62,8 +63,9 @@ jobs:
           ./gradlew :or-cache:freshCache :or-cache:mergePluginGamevals
           [ -f game.yml ] || cp game.example.yml game.yml
           ./gradlew generateRsa
-          ./gradlew assemble test integration --continue || true
+          ./gradlew assemble test integration --continue 2>&1 | tee "$RUNNER_TEMP/tests.log" || true
           echo "failed=$(python3 ../gate/gate.py failed-tests .)" >> "$GITHUB_OUTPUT"
+          echo "tasks=$(python3 ../gate/gate.py failed-tasks . "$RUNNER_TEMP/tests.log")" >> "$GITHUB_OUTPUT"
 
   # Runs the branch's own code: no secrets here, and no caches (a build could plant files in them for later runs).
   # Each check's outcome leaves the job through outputs the runner computes, never through files the code could touch.
@@ -81,6 +83,7 @@ jobs:
       assemble: ${{ steps.assemble.outcome }}
       tests: ${{ steps.tests.outcome }}
       failed-tests: ${{ steps.tests.outputs.failed }}
+      failed-tasks: ${{ steps.tests.outputs.tasks }}
       boot: ${{ steps.boot.outcome }}
     env:
       TAG: ${{ needs.pick.outputs.tag }}
@@ -160,8 +163,10 @@ jobs:
         working-directory: src
         run: |
           code=0
-          ./gradlew test integration --continue || code=$?
+          # Actions' bash runs with pipefail: code is gradle's.
+          ./gradlew test integration --continue 2>&1 | tee "$RUNNER_TEMP/tests.log" || code=$?
           echo "failed=$(python3 ../gate/gate.py failed-tests .)" >> "$GITHUB_OUTPUT"
+          echo "tasks=$(python3 ../gate/gate.py failed-tasks . "$RUNNER_TEMP/tests.log")" >> "$GITHUB_OUTPUT"
           exit $code
 
       - name: boot
@@ -198,5 +203,6 @@ jobs:
           CHECKS: ${{ toJSON(needs.checks.outputs) }}
           CHECKS_RESULT: ${{ needs.checks.result }}
           BASELINE_FAILED: ${{ needs.baseline.outputs.failed }}
+          BASELINE_TASKS: ${{ needs.baseline.outputs.tasks }}
           BASELINE_RESULT: ${{ needs.baseline.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

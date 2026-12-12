@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from gate import check_fails, replaced_prs, review
+from gate import check_fails, failed_tasks, replaced_prs, review
 
 ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t", "PATH": "/usr/bin:/bin:/opt/homebrew/bin"}
 
@@ -142,6 +142,27 @@ class CheckFails(unittest.TestCase):
         self.assertEqual(check_fails({**self.OK, "tests": "failure", "failed-tests": "[]"}, []), ["tests failure (no test results)"])
         self.assertEqual(check_fails({**self.OK, "tests": "failure", "failed-tests": '["a.T.one"]'}, None),
                          ["tests failure; no baseline to compare with"])
+
+    def test_failed_task_without_test_results_is_never_waived(self):
+        task = '[":content:areas:city:draynor:compileTestKotlin"]'
+        self.assertEqual(check_fails({**self.OK, "tests": "failure", "failed-tests": "[]", "failed-tasks": task}, []),
+                         ["task :content:areas:city:draynor:compileTestKotlin failed without test results"])
+        # Upstream's own red test and red task waive neither.
+        self.assertEqual(check_fails({**self.OK, "tests": "failure", "failed-tests": '["a.T.one"]', "failed-tasks": task},
+                                     ["a.T.one"], [":content:areas:city:draynor:compileTestKotlin"]),
+                         ["task :content:areas:city:draynor:compileTestKotlin failed without test results; upstream main fails it too"])
+
+    def test_failed_tasks_skips_test_tasks_with_junit_failures(self):
+        with tempfile.TemporaryDirectory() as root:
+            case = '<testsuite><testcase classname="a.T" name="one"><failure/></testcase></testsuite>'
+            for d in ("api/x/build/test-results/test", "content/y/pack/build/test-results/integration"):
+                Path(root, d).mkdir(parents=True)
+                Path(root, d, "r.xml").write_text(case)
+            log = Path(root, "tests.log")
+            log.write_text("> Task :api:x:test FAILED\n> Task :content:y:y-pack:integration FAILED\n"
+                           "> Task :content:z:compileTestKotlin FAILED\n> Task :api:w:test FAILED\n"
+                           "* What went wrong:\nExecution failed for task ':content:z:compileTestKotlin'.\n")
+            self.assertEqual(failed_tasks(root, log), [":content:z:compileTestKotlin", ":api:w:test"])
 
     def test_other_checks_and_skipped_tests(self):
         self.assertEqual(check_fails({**self.OK, "assemble": "failure", "boot": "skipped", "tests": "skipped"}, []),
