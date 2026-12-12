@@ -162,8 +162,9 @@ jobs:
         continue-on-error: true
         working-directory: src
         run: |
+          # A step without `shell:` runs `bash -e`, no pipefail: without it code would be tee's.
+          set -o pipefail
           code=0
-          # Actions' bash runs with pipefail: code is gradle's.
           ./gradlew test integration --continue 2>&1 | tee "$RUNNER_TEMP/tests.log" || code=$?
           echo "failed=$(python3 ../gate/gate.py failed-tests .)" >> "$GITHUB_OUTPUT"
           echo "tasks=$(python3 ../gate/gate.py failed-tasks . "$RUNNER_TEMP/tests.log")" >> "$GITHUB_OUTPUT"
