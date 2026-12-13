@@ -79,6 +79,7 @@ MEDIA_URL = re.compile(rf"https://github\.com/{re.escape(FORK)}/releases/downloa
 
 # The builder form `onCommand(name) { … }`; the commands module's `onCommand(name, desc, ::fn)` helper already sets ADMINISTRATOR.
 CHEAT = re.compile(r"\bonCommand\(\s*[^,()]+?\s*\)\s*\{")
+RIGHTS_SET = re.compile(r"\brequiredRights\s*=\s*(?!null\b)\w")
 CHEAT_RIGHTS = "cheat command without requiredRights (any player could run it)"
 
 
@@ -87,7 +88,12 @@ def cheats_without_rights(kotlin):
 
     >>> cheats_without_rights('onCommand("star") {\\n    desc = "x"\\n    cheat { spawn() }\\n}\\nonCommand("ok") {\\n    requiredRights = Rights.ADMINISTRATOR\\n    cheat {}\\n}\\nonCommand("tele", "Teleport", ::tele) {\\n    invalidArgs = "y"\\n}')
     {1}
+
+    Only code counts: a mention in a comment or string, a null assignment or a `{` inside a string (stretching the block over later code) never satisfies it.
+    >>> sorted(cheats_without_rights('onCommand("a") {\\n    // requiredRights = Rights.ADMINISTRATOR later\\n    desc = "requiredRights = Rights.X"\\n}\\nonCommand("b") {\\n    requiredRights = null\\n}\\nonCommand("c") {\\n    desc = "{"\\n    cheat {}\\n}\\nrequiredRights = Rights.ADMINISTRATOR\\nonCommand("d") {\\n    this.requiredRights = Rights.ADMINISTRATOR\\n}'))
+    [1, 5, 8]
     """
+    kotlin = KOTLIN_TOKENS.sub(lambda t: re.sub(r"[^\n]", " ", t.group()), kotlin)  # blank strings and comments, keep lines
     out = set()
     for m in CHEAT.finditer(kotlin):
         depth, end = 0, len(kotlin)
@@ -95,7 +101,7 @@ def cheats_without_rights(kotlin):
             depth += {"{": 1, "}": -1}.get(kotlin[end], 0)
             if not depth:
                 break
-        if "requiredRights" not in kotlin[m.end():end]:
+        if not RIGHTS_SET.search(kotlin[m.end():end]):
             out.add(kotlin.count("\n", 0, m.start()) + 1)
     return out
 
