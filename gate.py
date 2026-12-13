@@ -168,7 +168,11 @@ def added_line_numbers(repo, base, sha, path):
 
 
 def git(repo, *args, env=None):
-    return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, check=True, env=env).stdout
+    r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, env=env)
+    if r.returncode:  # without this a failed push only shows "exit status 128" (2026-12-13: missing deploy key)
+        print(f"git {args[0]} failed: {r.stderr.strip()[:300]}")
+        r.check_returncode()
+    return r.stdout
 
 
 def added_text(repo, *diff_args):
