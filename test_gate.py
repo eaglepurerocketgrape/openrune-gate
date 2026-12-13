@@ -122,6 +122,16 @@ class Review(unittest.TestCase):
                                            "shortcut:/ponytail: comment (use TODO: or UNVERIFIED:) in added Kotlin",
                                            "Markdown file in a content module: content/m/README.md"])
 
+    def test_new_cheat_commands_need_rights(self):
+        self.commit("content/a.kt", 'fun a() = 1\nonCommand("star") {\n    desc = "Spawn a star"\n    cheat { spawn() }\n}\n', "Base with an open cheat")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.commit("content/a.kt", 'fun a() = 1\nonCommand("star") {\n    desc = "Spawn a star"\n    cheat { spawn(2) }\n}\n', "Edit an old cheat's body")
+        self.commit("content/b.kt", 'onCommand("ok") {\n    requiredRights = Rights.ADMINISTRATOR\n    cheat {}\n}\n'
+                    'onCommand("tele", "Teleport", ::tele) { invalidArgs = "y" }\n', "Add protected cheats")
+        self.assertEqual(self.tag("Fix", "ready/ok"), [])
+        self.commit("content/c.kt", 'onCommand("bots") {\n    desc = "Spawn bots"\n    cheat { spawnBots() }\n}\n', "Add an open cheat")
+        self.assertEqual(self.tag("Fix", "ready/bad"), ["cheat command without requiredRights (any player could run it) in added Kotlin"])
+
     def test_commit_body_wrapped_at_72(self):
         self.commit("content/b.kt", "fun b() = 2\n", "Fix\n\n" + "w" * 72 + "\nhttps://oldschool.runescape.wiki/w/" + "x" * 60)
         self.assertEqual(self.tag("Fix"), [])

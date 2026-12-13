@@ -77,6 +77,29 @@ IMAGE_URL = re.compile(r'!\[[^\]]*\]\(\s*<?([^)\s>]+)|<img\b[^>]*?\bsrc\s*=\s*["
 MEDIA_URL = re.compile(rf"https://github\.com/{re.escape(FORK)}/releases/download/media-[a-z0-9-]+/[a-z0-9-]+-\d{{8}}T\d{{6}}Z\.png")
 
 
+# The builder form `onCommand(name) { … }`; the commands module's `onCommand(name, desc, ::fn)` helper already sets ADMINISTRATOR.
+CHEAT = re.compile(r"\bonCommand\(\s*[^,()]+?\s*\)\s*\{")
+CHEAT_RIGHTS = "cheat command without requiredRights (any player could run it)"
+
+
+def cheats_without_rights(kotlin):
+    """1-based lines of `onCommand(name) {` blocks that never set requiredRights (its default, null, lets anyone run it).
+
+    >>> cheats_without_rights('onCommand("star") {\\n    desc = "x"\\n    cheat { spawn() }\\n}\\nonCommand("ok") {\\n    requiredRights = Rights.ADMINISTRATOR\\n    cheat {}\\n}\\nonCommand("tele", "Teleport", ::tele) {\\n    invalidArgs = "y"\\n}')
+    {1}
+    """
+    out = set()
+    for m in CHEAT.finditer(kotlin):
+        depth, end = 0, len(kotlin)
+        for end in range(m.end() - 1, len(kotlin)):
+            depth += {"{": 1, "}": -1}.get(kotlin[end], 0)
+            if not depth:
+                break
+        if "requiredRights" not in kotlin[m.end():end]:
+            out.add(kotlin.count("\n", 0, m.start()) + 1)
+    return out
+
+
 def comment_url_lines(text):
     """1-based lines of a Kotlin file where a comment (trailing, block or KDoc) holds a URL."""
     return {text.count("\n", 0, m.start() + u.start()) + 1
@@ -179,9 +202,13 @@ def review(repo, tag):
         fails.append(f"{long} commit body line(s) over 72 chars")
     if md := git(repo, "diff", "--name-only", "--diff-filter=A", base, sha, "--", "content/*.md").split():
         fails.append("Markdown file in a content module: " + ", ".join(md[:3]))
-    if any(comment_url_lines(git(repo, "show", f"{sha}:{p}")) & added_line_numbers(repo, base, sha, p)
-           for p in git(repo, "diff", "--name-only", "--diff-filter=AM", base, sha, "--", "*.kt").splitlines()):
+    kt = [(git(repo, "show", f"{sha}:{p}"), added_line_numbers(repo, base, sha, p))
+          for p in git(repo, "diff", "--name-only", "--diff-filter=AM", base, sha, "--", "*.kt").splitlines()]
+    if any(comment_url_lines(text) & lines for text, lines in kt):
         fails.append(f"{COMMENT_URL} in added Kotlin")
+    # Only commands whose onCommand line is added: upstream's own unprotected cheats never block a change.
+    if any(cheats_without_rights(text) & lines for text, lines in kt):
+        fails.append(f"{CHEAT_RIGHTS} in added Kotlin")
     if unprefixed_symbol_compare(added_kt):
         fails.append(f"{UNPREFIXED_COMPARE} in added Kotlin")
     bad = [p for p in git(repo, "diff", "--name-only", base, sha).splitlines() if PROTECTED.match(p)]
