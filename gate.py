@@ -7,6 +7,7 @@ Agents push request tags to the fork; this runs in GitHub Actions (gate.yml) and
   review DIR TAG    print what review() finds in a local clone (for testing)
   failed-tests DIR  JSON list of the tests gradle recorded as failed under DIR
   failed-tasks DIR LOG  JSON list of the tasks LOG reports as failed, less test tasks DIR's JUnit XML explains
+  dependency-outage LOG...  "true" when a LOG shows a repository refusing a download (HTTP 429 or 5xx), else empty
 """
 import json
 import os
@@ -299,11 +300,26 @@ def failed_tasks(root, log):
     return [t for t in found if t not in explained]
 
 
+# Gradle's own line for a repository refusing a download. Branch code could print it too; that buys at most one retry.
+OUTAGE = re.compile(r"Could not (?:GET|HEAD) '[^']+'\. Received status code (?:429|5\d\d) from server")
+
+
+def dependency_outage(*logs):
+    """Whether a gradle log shows a dependency download refused by the repository (rate limit or server error)."""
+    for log in logs:
+        if os.path.isfile(log):
+            with open(log, errors="replace") as f:
+                if OUTAGE.search(f.read()):
+                    return True
+    return False
+
+
 def check_fails(outcomes, baseline, baseline_tasks=()):
     """Failed checks from the checks job's step outcomes. Tests fail only on failures that upstream main
     (baseline: its failed test ids, or None when the baseline job didn't finish) doesn't have too. A failed task
     without JUnit failures always fails; baseline_tasks only notes that upstream main fails it too."""
     outcomes = dict(outcomes)
+    outage = outcomes.pop("dependency-outage", "")
     failed = json.loads(outcomes.pop("failed-tests", "") or "[]")
     tasks = json.loads(outcomes.pop("failed-tasks", "") or "[]")
     tests = outcomes.pop("tests", "skipped")
@@ -321,10 +337,11 @@ def check_fails(outcomes, baseline, baseline_tasks=()):
             fails.append(NO_BASELINE)
         elif new := sorted(set(failed) - set(baseline)):
             fails.append("new failing tests: " + ", ".join(new[:3]) + (f" (+{len(new) - 3})" if len(new) > 3 else ""))
-    return fails
+    return [OUTAGE_FAIL] + fails if outage and fails else fails
 
 
 NO_BASELINE = "tests failure; no baseline to compare with"
+OUTAGE_FAIL = "dependency download refused (HTTP 429/5xx), not a code failure"
 
 
 def unfinished_job(outcomes, checks):
@@ -337,9 +354,13 @@ def unfinished_job(outcomes, checks):
     'baseline'
     >>> unfinished_job({"tests": "failure", "format": "failure"}, ["format failure", NO_BASELINE])
     >>> unfinished_job({"tests": "success"}, [])
+    >>> unfinished_job({"format": "failure"}, [OUTAGE_FAIL, "format failure"])
+    'dependency downloads'
     """
     if not outcomes:
         return "checks"
+    if OUTAGE_FAIL in checks:  # the checks' failures say nothing about the branch
+        return "dependency downloads"
     return "baseline" if checks == [NO_BASELINE] else None
 
 
@@ -375,7 +396,8 @@ def publish():
                 print(f"{tag} moved since the checks ran; the next run checks it")
                 return
             outcomes = json.loads(os.environ.get("CHECKS") or "{}")
-            base_ok = os.environ.get("BASELINE_RESULT") == "success"
+            # A baseline whose downloads were refused has no trustworthy failure list: treat it as unfinished.
+            base_ok = os.environ.get("BASELINE_RESULT") == "success" and not os.environ.get("BASELINE_OUTAGE")
             base = json.loads(os.environ.get("BASELINE_FAILED") or "null") if base_ok else None
             base_tasks = json.loads(os.environ.get("BASELINE_TASKS") or "[]") if base_ok else []
             fails = review(repo, tag)
@@ -476,6 +498,8 @@ if __name__ == "__main__":
         print(json.dumps(failed_tests(sys.argv[2])))
     elif cmd == "failed-tasks" and len(sys.argv) == 4:
         print(json.dumps(failed_tasks(sys.argv[2], sys.argv[3])))
+    elif cmd == "dependency-outage" and len(sys.argv) > 2:
+        print("true" if dependency_outage(*sys.argv[2:]) else "")
     elif cmd == "quest-keys" and len(sys.argv) == 4:
         print(",".join(quest_key_fails(sys.argv[2], sys.argv[3])))
     else:
