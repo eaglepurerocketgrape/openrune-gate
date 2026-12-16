@@ -36,6 +36,7 @@ jobs:
     outputs:
       failed: ${{ steps.tests.outputs.failed }}
       tasks: ${{ steps.tests.outputs.tasks }}
+      outage: ${{ steps.tests.outputs.outage }}
     env:
       TAG: ${{ needs.pick.outputs.tag }}
       SHA: ${{ needs.pick.outputs.sha }}
@@ -66,6 +67,7 @@ jobs:
           ./gradlew assemble test integration --continue 2>&1 | tee "$RUNNER_TEMP/tests.log" || true
           echo "failed=$(python3 ../gate/gate.py failed-tests .)" >> "$GITHUB_OUTPUT"
           echo "tasks=$(python3 ../gate/gate.py failed-tasks . "$RUNNER_TEMP/tests.log")" >> "$GITHUB_OUTPUT"
+          echo "outage=$(python3 ../gate/gate.py dependency-outage "$RUNNER_TEMP/tests.log")" >> "$GITHUB_OUTPUT"
 
   # Runs the branch's own code: no secrets here, and no caches (a build could plant files in them for later runs).
   # Each check's outcome leaves the job through outputs the runner computes, never through files the code could touch.
@@ -85,6 +87,7 @@ jobs:
       failed-tests: ${{ steps.tests.outputs.failed }}
       failed-tasks: ${{ steps.tests.outputs.tasks }}
       boot: ${{ steps.boot.outcome }}
+      dependency-outage: ${{ steps.outage.outputs.hit }}
     env:
       TAG: ${{ needs.pick.outputs.tag }}
       SHA: ${{ needs.pick.outputs.sha }}
@@ -114,7 +117,10 @@ jobs:
         id: format
         continue-on-error: true
         working-directory: src
-        run: ./gradlew spotlessCheck --continue
+        # Gradle output also goes to gradle.log, for the dependency outage step.
+        run: |
+          set -o pipefail
+          ./gradlew spotlessCheck --continue 2>&1 | tee -a "$RUNNER_TEMP/gradle.log"
 
       - name: gameval snapshot
         id: snapshot
@@ -135,7 +141,9 @@ jobs:
         id: gamevals
         continue-on-error: true
         working-directory: src
-        run: ./gradlew :or-cache:checkGamevals -PfailOnMissing "-PbaseGamevalsDir=$RUNNER_TEMP/osrs-gamevals" --console=plain
+        run: |
+          set -o pipefail
+          ./gradlew :or-cache:checkGamevals -PfailOnMissing "-PbaseGamevalsDir=$RUNNER_TEMP/osrs-gamevals" --console=plain 2>&1 | tee -a "$RUNNER_TEMP/gradle.log"
 
       - name: quest keys
         id: questkeys
@@ -151,10 +159,13 @@ jobs:
         continue-on-error: true
         working-directory: src
         run: |
-          ./gradlew :or-cache:freshCache :or-cache:mergePluginGamevals
-          [ -f game.yml ] || cp game.example.yml game.yml
-          ./gradlew generateRsa
-          ./gradlew assemble
+          set -o pipefail
+          {
+            ./gradlew :or-cache:freshCache :or-cache:mergePluginGamevals
+            [ -f game.yml ] || cp game.example.yml game.yml
+            ./gradlew generateRsa
+            ./gradlew assemble
+          } 2>&1 | tee -a "$RUNNER_TEMP/gradle.log"
 
       - name: tests
         id: tests
@@ -186,6 +197,14 @@ jobs:
           done
           grep -o "Server ready in [0-9.]*s" boot.log || { echo "Server did not reach ready state"; tail -40 boot.log; exit 1; }
 
+      # A repository refusing downloads (Maven Central rate limit) fails every gradle step without saying anything
+      # about the branch; publish then retries once instead of rejecting.
+      - name: dependency outage
+        id: outage
+        if: always()
+        working-directory: src
+        run: echo "hit=$(python3 ../gate/gate.py dependency-outage "$RUNNER_TEMP/gradle.log" "$RUNNER_TEMP/tests.log" boot.log)" >> "$GITHUB_OUTPUT"
+
   # Has the secrets; never runs code from the fork. Also mirrors upstream main to the fork and posts comment/ tags.
   publish:
     needs: [pick, baseline, checks]
@@ -206,4 +225,5 @@ jobs:
           BASELINE_FAILED: ${{ needs.baseline.outputs.failed }}
           BASELINE_TASKS: ${{ needs.baseline.outputs.tasks }}
           BASELINE_RESULT: ${{ needs.baseline.result }}
+          BASELINE_OUTAGE: ${{ needs.baseline.outputs.outage }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

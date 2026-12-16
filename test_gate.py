@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from gate import check_fails, failed_tasks, replaced_prs, review
+from gate import OUTAGE_FAIL, check_fails, dependency_outage, failed_tasks, replaced_prs, review
 
 ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t", "PATH": "/usr/bin:/bin:/opt/homebrew/bin"}
 
@@ -182,6 +182,22 @@ class CheckFails(unittest.TestCase):
                            "> Task :content:z:compileTestKotlin FAILED\n> Task :api:w:test FAILED\n"
                            "* What went wrong:\nExecution failed for task ':content:z:compileTestKotlin'.\n")
             self.assertEqual(failed_tasks(root, log), [":content:z:compileTestKotlin", ":api:w:test"])
+
+    def test_dependency_outage_reads_gradles_refusal_line_only(self):
+        with tempfile.TemporaryDirectory() as root:
+            hit, other = Path(root, "hit.log"), Path(root, "other.log")
+            hit.write_text("> Could not GET 'https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.2.0/"
+                           "kotlin-stdlib-2.2.0.pom'. Received status code 429 from server: Too Many Requests\n")
+            other.write_text("expected status 429 but was 200\n> Could not resolve org.x:y:1.\n")
+            self.assertTrue(dependency_outage(str(other), str(hit), str(Path(root, "missing.log"))))
+            self.assertFalse(dependency_outage(str(other)))
+
+    def test_outage_leads_the_failures_and_never_fails_alone(self):
+        self.assertEqual(check_fails({**self.OK, "format": "failure", "assemble": "failure", "tests": "skipped",
+                                      "dependency-outage": "true"}, []),
+                         [OUTAGE_FAIL, "assemble failure", "format failure"])
+        self.assertEqual(check_fails({**self.OK, "tests": "success", "dependency-outage": "true"}, []), [])
+        self.assertEqual(check_fails({**self.OK, "tests": "success", "dependency-outage": ""}, []), [])
 
     def test_other_checks_and_skipped_tests(self):
         self.assertEqual(check_fails({**self.OK, "assemble": "failure", "boot": "skipped", "tests": "skipped"}, []),
