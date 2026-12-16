@@ -76,6 +76,15 @@ class Review(unittest.TestCase):
         self.commit("docs/notes.md", "// see https://oldschool.runescape.wiki\n", "Docs may cite")
         self.assertEqual(self.tag("Fix"), [])
 
+    def test_moves_are_seen_from_both_paths(self):
+        self.commit("PROGRESS.md", "x\n", "Base")
+        self.commit("docs/note.md", "y\n", "Base")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("mv", "PROGRESS.md", "docs/PROGRESS.md")
+        self.git("mv", "docs/note.md", "content/note.md")
+        self.git("commit", "-q", "-m", "Fix")
+        self.assertEqual(self.tag("Fix"), ["Markdown file in a content module: content/note.md", "protected paths: PROGRESS.md"])
+
     def test_merged_gamevals_files_are_protected(self):
         self.commit(".data/gamevals/varbit.rscm", "x=1\n", "Fix")
         self.assertEqual(self.tag("Fix"), ["protected paths: .data/gamevals/varbit.rscm"])
