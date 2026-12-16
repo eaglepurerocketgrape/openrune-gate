@@ -210,10 +210,11 @@ def review(repo, tag):
         + text_fails("added lines", added, False) + [f"{what} in added Kotlin" for pat, what in KOTLIN if pat.search(added_kt)]
     if long := long_body_lines(messages):
         fails.append(f"{long} commit body line(s) over 72 chars")
-    if md := git(repo, "diff", "--name-only", "--diff-filter=A", base, sha, "--", "content/*.md").split():
+    # --no-renames: a move lists both paths, so moving a file out of a protected path or into content/ can't hide as an R.
+    if md := git(repo, "diff", "--name-only", "--no-renames", "--diff-filter=A", base, sha, "--", "content/*.md").split():
         fails.append("Markdown file in a content module: " + ", ".join(md[:3]))
     kt = [(git(repo, "show", f"{sha}:{p}"), added_line_numbers(repo, base, sha, p))
-          for p in git(repo, "diff", "--name-only", "--diff-filter=AM", base, sha, "--", "*.kt").splitlines()]
+          for p in git(repo, "diff", "--name-only", "--no-renames", "--diff-filter=AM", base, sha, "--", "*.kt").splitlines()]
     if any(comment_url_lines(text) & lines for text, lines in kt):
         fails.append(f"{COMMENT_URL} in added Kotlin")
     # Only commands whose onCommand line is added: upstream's own unprotected cheats never block a change.
@@ -221,7 +222,7 @@ def review(repo, tag):
         fails.append(f"{CHEAT_RIGHTS} in added Kotlin")
     if unprefixed_symbol_compare(added_kt):
         fails.append(f"{UNPREFIXED_COMPARE} in added Kotlin")
-    bad = [p for p in git(repo, "diff", "--name-only", base, sha).splitlines() if PROTECTED.match(p)]
+    bad = [p for p in git(repo, "diff", "--name-only", "--no-renames", base, sha).splitlines() if PROTECTED.match(p)]
     if bad:
         fails.append("protected paths: " + ", ".join(bad[:5]) + (" …" if len(bad) > 5 else ""))
     if base == sha:
