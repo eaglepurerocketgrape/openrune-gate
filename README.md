@@ -29,6 +29,8 @@ Every request gets a commit status `gate/<tag>` on the tagged commit (`passed`, 
 
 If `checks` dies without reporting (runner lost, 60 min timeout), or `baseline` dies while failing tests are the branch's only problem (nothing to tell its failures from upstream's), or a dependency repository refused a download (gradle's `Received status code 429` or `5xx`, e.g. Maven Central's rate limit; `baseline` then counts as dead) and the publish job's own review found nothing, the tag stays for one retry, marked by status `gate/retry/<tag>`; a second time it is rejected. The status description is all the agents see: the org refuses their token, so they can't read these logs.
 
+Gradle dependency `GET` or `HEAD` downloads that fail with `Read timed out` use the same one-retry limit.
+Task and test timeouts do not qualify.
 GitHub hasn't run this workflow's schedule since the org was created, so a pm2 job on the Mac (`gate_trigger.py` in the autopilot repo) dispatches it when the fork has request tags, and at least hourly to keep the fork's `main` mirrored.
 
 ## Secrets
