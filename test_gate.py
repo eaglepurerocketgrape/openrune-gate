@@ -192,6 +192,25 @@ class CheckFails(unittest.TestCase):
             self.assertTrue(dependency_outage(str(other), str(hit), str(Path(root, "missing.log"))))
             self.assertFalse(dependency_outage(str(other)))
 
+    def test_dependency_download_read_timeouts_are_outages(self):
+        with tempfile.TemporaryDirectory() as root:
+            log = Path(root, "download.log")
+            for method, newline in (("GET", "\n"), ("HEAD", "\r\n")):
+                with self.subTest(method=method):
+                    log.write_text(f"> Could not {method} 'https://repo.example/dependency.pom'.{newline}"
+                                   f"   > Read timed out{newline}")
+                    self.assertTrue(dependency_outage(str(log)))
+
+    def test_task_and_test_timeouts_are_not_download_outages(self):
+        with tempfile.TemporaryDirectory() as root:
+            log = Path(root, "task.log")
+            for text in ("> Task :content:test FAILED\nRead timed out\n",
+                         "> Could not GET 'https://repo.example/dependency.pom'. Received status code 404 from server\n"
+                         "> Task :content:test FAILED\n   > Read timed out\n"):
+                with self.subTest(text=text):
+                    log.write_text(text)
+                    self.assertFalse(dependency_outage(str(log)))
+
     def test_outage_leads_the_failures_and_never_fails_alone(self):
         self.assertEqual(check_fails({**self.OK, "format": "failure", "assemble": "failure", "tests": "skipped",
                                       "dependency-outage": "true"}, []),

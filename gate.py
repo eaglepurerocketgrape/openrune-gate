@@ -300,12 +300,14 @@ def failed_tasks(root, log):
     return [t for t in found if t not in explained]
 
 
-# Gradle's own line for a repository refusing a download. Branch code could print it too; that buys at most one retry.
-OUTAGE = re.compile(r"Could not (?:GET|HEAD) '[^']+'\. Received status code (?:429|5\d\d) from server")
+# Branch code could print these download errors too; that buys at most one retry.
+OUTAGE = re.compile(
+    r"Could not (?:GET|HEAD) '[^'\r\n]+'\.(?: Received status code (?:429|5\d\d) from server"
+    r"|\r?\n[ \t]*> Read timed out[ \t]*\r?$)", re.M)
 
 
 def dependency_outage(*logs):
-    """Whether a gradle log shows a dependency download refused by the repository (rate limit or server error)."""
+    """Whether a Gradle dependency download failed with a repository error or read timeout."""
     for log in logs:
         if os.path.isfile(log):
             with open(log, errors="replace") as f:
@@ -341,7 +343,7 @@ def check_fails(outcomes, baseline, baseline_tasks=()):
 
 
 NO_BASELINE = "tests failure; no baseline to compare with"
-OUTAGE_FAIL = "dependency download refused (HTTP 429/5xx), not a code failure"
+OUTAGE_FAIL = "dependency download failed (HTTP 429/5xx or read timeout), not a code failure"
 
 
 def unfinished_job(outcomes, checks):
