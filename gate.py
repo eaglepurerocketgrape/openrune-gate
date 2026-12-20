@@ -15,6 +15,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 
 FORK = "eaglepurerocketgrape/openrune-upstream"
 UPSTREAM = "OpenRune/OpenRune-Server"
@@ -50,6 +51,9 @@ KOTLIN = [
 ]
 QUEST_KEY = re.compile(r'"(quest_[a-z0-9_]+)"')
 SYMBOL_ALIAS = re.compile(r"\bva[lr]\s+(\w+)\s*(?::\s*String\??\s*)?=\s*[^\n]*(?:\binternalName|getReverseMapping\([^)\n]*\))\s*$", re.M)
+# New gameplay lookup tables belong in cache enums/dbtables (AGENTS.md); tests and tools live outside src/main/resources.
+NEW_TSV = re.compile(r"^content/.+/src/main/resources/.+\.tsv$", re.I)
+NEW_TSV_FAIL = "new TSV gameplay table in a content module (use cache pack enums or dbtables)"
 UNPREFIXED_COMPARE = "internalName compared with an unprefixed symbol (always obj./npc./...; use isType)"
 
 
@@ -112,6 +116,25 @@ def comment_url_lines(text):
     return {text.count("\n", 0, m.start() + u.start()) + 1
             for m in KOTLIN_TOKENS.finditer(text) if m.group().startswith("/")
             for u in re.finditer(r"https?://", m.group())}
+
+
+# Raw strings first: KOTLIN_TOKENS alone would read `"""` as an empty string and then a stray quote.
+LAZY_TOKENS = re.compile(r'"""[\s\S]*?"""|' + KOTLIN_TOKENS.pattern)
+LAZY_DELEGATE = re.compile(r"\bva[lr]\s+(?:<[^>\n]*>\s*)?(?:[\w.<>?]+\.)?(\w+)[^=\n]*?\s*\bby\s+(?:kotlin\.)?lazy\b")
+NEW_LAZY = "new `by lazy` delegate (AGENTS.md: never in new code; resolve at startup)"
+
+
+def new_lazy_delegates(old, new):
+    """Names of `by lazy` properties that `new` declares more often than `old` (the file at the base, '' if new).
+    Only the delegate counts, so editing an existing lazy initializer or moving it never flags. A call split over lines counts.
+
+    >>> new_lazy_delegates('val a by lazy { 1 }\\n', 'val a by lazy { 2 }\\nval b: Int\\n    by\\n    lazy { 3 }\\nval c = lazy { 4 }\\n// val d by lazy\\nval e = "val f by lazy"\\n')
+    ['b']
+    """
+    def names(text):
+        text = LAZY_TOKENS.sub(lambda t: re.sub(r"[^\n]", " ", t.group()), text)
+        return Counter(LAZY_DELEGATE.findall(text))
+    return sorted((names(new) - names(old)).elements())
 
 
 def long_body_lines(messages):
@@ -223,6 +246,14 @@ def review(repo, tag):
         fails.append(f"{CHEAT_RIGHTS} in added Kotlin")
     if unprefixed_symbol_compare(added_kt):
         fails.append(f"{UNPREFIXED_COMPARE} in added Kotlin")
+    # With renames on, a moved legacy TSV or Kotlin file is an R, not a new file or new delegates.
+    changes = [l.split("\t") for l in git(repo, "diff", "--name-status", "-M", base, sha).splitlines()]
+    if tsv := [c[-1] for c in changes if c[0] == "A" and NEW_TSV.match(c[-1])]:
+        fails.append(f"{NEW_TSV_FAIL}: " + ", ".join(tsv[:3]))
+    lazy = [c[-1] for c in changes if c[-1].endswith(".kt") and c[0][0] in "AMR" and new_lazy_delegates(
+        git(repo, "show", f"{base}:{c[1]}") if c[0][0] != "A" else "", git(repo, "show", f"{sha}:{c[-1]}"))]
+    if lazy:
+        fails.append(f"{NEW_LAZY}: " + ", ".join(lazy[:3]))
     bad = [p for p in git(repo, "diff", "--name-only", "--no-renames", base, sha).splitlines() if PROTECTED.match(p)]
     if bad:
         fails.append("protected paths: " + ", ".join(bad[:5]) + (" …" if len(bad) > 5 else ""))

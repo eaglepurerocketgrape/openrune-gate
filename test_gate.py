@@ -141,6 +141,34 @@ class Review(unittest.TestCase):
         self.commit("content/c.kt", 'onCommand("bots") {\n    desc = "Spawn bots"\n    cheat { spawnBots() }\n}\n', "Add an open cheat")
         self.assertEqual(self.tag("Fix", "ready/bad"), ["cheat command without requiredRights (any player could run it) in added Kotlin"])
 
+    def test_new_tsv_tables_only_in_content_main_resources(self):
+        self.commit("content/m/src/main/resources/old.tsv", "a\tb\n" * 20, "Base with a legacy table")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.commit("content/m/src/main/resources/old.tsv", "a\tb\n" * 20 + "a\tc\n", "Edit a legacy table")
+        self.git("mv", "content/m/src/main/resources/old.tsv", "content/m/src/main/resources/moved.tsv")
+        self.git("commit", "-q", "-m", "Move it")
+        self.commit("content/m/src/test/resources/fixture.tsv", "x\n", "Test fixture")
+        self.commit("docs/data.tsv", "x\n", "Elsewhere")
+        self.commit("content/m/src/main/resources/data.csv", "x\n", "Other format")
+        self.assertEqual(self.tag("Fix", "ready/ok"), [])
+        self.commit("content/m/src/main/resources/m/hazards.tsv", "x\n", "Add a table")
+        self.assertEqual(self.tag("Fix", "ready/bad"),
+                         ["new TSV gameplay table in a content module (use cache pack enums or dbtables): content/m/src/main/resources/m/hazards.tsv"])
+
+    def test_new_lazy_delegates_only(self):
+        self.commit("content/a.kt", 'class A {\n    val old by lazy { load("a") }\n}\n', "Base with a legacy lazy")
+        self.commit("content/m0.kt", "// pad\n" * 20 + 'val moved by lazy { 1 }\n', "Base with a second legacy lazy")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.commit("content/a.kt", 'class A {\n    val old by lazy { load("b") }\n    // val c by lazy { 1 }\n    val d = "val e by lazy"\n'
+                    '    val f = lazy { 2 }\n}\n', "Edit the initializer, add lazy mentions and a non-delegate")
+        self.git("mv", "content/m0.kt", "content/m.kt")
+        self.git("commit", "-q", "-m", "Move it")
+        self.assertEqual(self.tag("Fix", "ready/ok"), [])
+        self.commit("content/b.kt", 'class B {\n    val rows: List<Int>\n        by\n        lazy {\n            load()\n        }\n}\n', "Split lazy")
+        self.assertEqual(self.tag("Fix", "ready/split"), ["new `by lazy` delegate (AGENTS.md: never in new code; resolve at startup): content/b.kt"])
+        self.commit("content/a.kt", 'class A {\n    val old by lazy { load("b") }\n    val extra by lazy(LazyThreadSafetyMode.NONE) { 1 }\n}\n', "Second delegate in an old file")
+        self.assertEqual(self.tag("Fix", "ready/add"), ["new `by lazy` delegate (AGENTS.md: never in new code; resolve at startup): content/a.kt, content/b.kt"])
+
     def test_commit_body_wrapped_at_72(self):
         self.commit("content/b.kt", "fun b() = 2\n", "Fix\n\n" + "w" * 72 + "\nhttps://oldschool.runescape.wiki/w/" + "x" * 60)
         self.assertEqual(self.tag("Fix"), [])
