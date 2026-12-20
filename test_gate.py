@@ -141,6 +141,20 @@ class Review(unittest.TestCase):
         self.commit("content/c.kt", 'onCommand("bots") {\n    desc = "Spawn bots"\n    cheat { spawnBots() }\n}\n', "Add an open cheat")
         self.assertEqual(self.tag("Fix", "ready/bad"), ["cheat command without requiredRights (any player could run it) in added Kotlin"])
 
+    def test_new_tsv_tables_only_in_content_main_resources(self):
+        self.commit("content/m/src/main/resources/old.tsv", "a\tb\n" * 20, "Base with a legacy table")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.commit("content/m/src/main/resources/old.tsv", "a\tb\n" * 20 + "a\tc\n", "Edit a legacy table")
+        self.git("mv", "content/m/src/main/resources/old.tsv", "content/m/src/main/resources/moved.tsv")
+        self.git("commit", "-q", "-m", "Move it")
+        self.commit("content/m/src/test/resources/fixture.tsv", "x\n", "Test fixture")
+        self.commit("docs/data.tsv", "x\n", "Elsewhere")
+        self.commit("content/m/src/main/resources/data.csv", "x\n", "Other format")
+        self.assertEqual(self.tag("Fix", "ready/ok"), [])
+        self.commit("content/m/src/main/resources/m/hazards.tsv", "x\n", "Add a table")
+        self.assertEqual(self.tag("Fix", "ready/bad"),
+                         ["new TSV gameplay table in a content module (use cache pack enums or dbtables): content/m/src/main/resources/m/hazards.tsv"])
+
     def test_commit_body_wrapped_at_72(self):
         self.commit("content/b.kt", "fun b() = 2\n", "Fix\n\n" + "w" * 72 + "\nhttps://oldschool.runescape.wiki/w/" + "x" * 60)
         self.assertEqual(self.tag("Fix"), [])
