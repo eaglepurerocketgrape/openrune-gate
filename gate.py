@@ -50,6 +50,9 @@ KOTLIN = [
 ]
 QUEST_KEY = re.compile(r'"(quest_[a-z0-9_]+)"')
 SYMBOL_ALIAS = re.compile(r"\bva[lr]\s+(\w+)\s*(?::\s*String\??\s*)?=\s*[^\n]*(?:\binternalName|getReverseMapping\([^)\n]*\))\s*$", re.M)
+# New gameplay lookup tables belong in cache enums/dbtables (AGENTS.md); tests and tools live outside src/main/resources.
+NEW_TSV = re.compile(r"^content/.+/src/main/resources/.+\.tsv$", re.I)
+NEW_TSV_FAIL = "new TSV gameplay table in a content module (use cache pack enums or dbtables)"
 UNPREFIXED_COMPARE = "internalName compared with an unprefixed symbol (always obj./npc./...; use isType)"
 
 
@@ -223,6 +226,10 @@ def review(repo, tag):
         fails.append(f"{CHEAT_RIGHTS} in added Kotlin")
     if unprefixed_symbol_compare(added_kt):
         fails.append(f"{UNPREFIXED_COMPARE} in added Kotlin")
+    # Renames on: a moved legacy TSV is an R, not a new file.
+    if tsv := [c[-1] for c in (l.split("\t") for l in git(repo, "diff", "--name-status", "-M", base, sha).splitlines())
+               if c[0] == "A" and NEW_TSV.match(c[-1])]:
+        fails.append(f"{NEW_TSV_FAIL}: " + ", ".join(tsv[:3]))
     bad = [p for p in git(repo, "diff", "--name-only", "--no-renames", base, sha).splitlines() if PROTECTED.match(p)]
     if bad:
         fails.append("protected paths: " + ", ".join(bad[:5]) + (" …" if len(bad) > 5 else ""))
