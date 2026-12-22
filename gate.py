@@ -3,7 +3,7 @@
 
 Agents push request tags to the fork; this runs in GitHub Actions (gate.yml) and publishes what passes.
   pick              first ready/ or redteam/ tag on the fork, as GITHUB_OUTPUT lines tag= and sha=
-  publish           mirror upstream main to the fork, post comment/ tags, publish or reject the picked tag
+  publish           mirror upstream main, post comment/ and issue/ tags, publish or reject the picked tag
   review DIR TAG    print what review() finds in a local clone (for testing)
   failed-tests DIR  JSON list of the tests gradle recorded as failed under DIR
   failed-tasks DIR LOG  JSON list of the tasks LOG reports as failed, less test tasks DIR's JUnit XML explains
@@ -391,10 +391,14 @@ def publish():
         # The fork's main mirrors upstream so agents' branches (based on it) never carry workflow changes they can't push.
         git(repo, "push", "-q", "--force", PUSH_URL, "origin/main:refs/heads/main", env=env)
         git(repo, "fetch", "-q", FORK_URL, "+refs/tags/comment/*:refs/tags/comment/*", "+refs/tags/ready/*:refs/tags/ready/*",
-            "+refs/tags/redteam/*:refs/tags/redteam/*")
+            "+refs/tags/redteam/*:refs/tags/redteam/*", "+refs/tags/issue/*:refs/tags/issue/*")
 
         for name in git(repo, "tag", "--list", "comment/*").split():
             comment(repo, name, run_url)
+            delete_tag(repo, name, env)
+
+        for name in git(repo, "tag", "--list", "issue/*").split()[:1]:
+            issue(repo, name, run_url)
             delete_tag(repo, name, env)
 
         if tag:
@@ -455,6 +459,46 @@ def comment(repo, name, run_url):
             fails.append(f"posting failed: {(e.stderr or '').strip()[:80]}")
     status(sha, name, not fails, "; ".join(fails) or f"posted {url}", url)
     print(f"{name}: {'; '.join(fails) or 'posted'}")
+
+
+def existing_issue(title, marker):
+    # Read the issue list, not the search index: a successful create can report an error before search catches up.
+    pages = json.loads(gh("api", "--paginate", "--slurp", f"repos/{UPSTREAM}/issues?state=all&per_page=100"))
+    return next((i["html_url"] for page in pages for i in page if "pull_request" not in i
+                 and (i["title"].casefold() == title.casefold() or marker in (i.get("body") or ""))), None)
+
+
+def issue(repo, name, run_url):
+    """issue/<stable-slug>: open one public follow-up, or reuse an existing open or closed issue."""
+    sha = git(repo, "rev-parse", f"refs/tags/{name}^{{commit}}").strip()
+    msg = tag_message(repo, name)
+    fails = ["tag name must be issue/<stable-slug>"] if not re.fullmatch(r"issue/[a-z0-9]+(?:-[a-z0-9]+)*", name) else []
+    fails += text_fails("issue tag name", name, True)
+    if not msg:
+        fails.append("tag is not annotated (no text)")
+    else:
+        fails += text_fails("issue", msg, True)
+    title, _, body = (msg or "").partition("\n\n")
+    title, body = title.strip(), body.strip()
+    if not title or "\n" in title or len(title) > 256 or not body:
+        fails.append("issue needs a title (at most 256 characters), a blank line and a body")
+    url = run_url
+    if not fails:
+        marker = f"<!-- openrune-review-followup:{name.removeprefix('issue/')} -->"
+        try:
+            url = existing_issue(title, marker)
+            if not url:
+                try:
+                    url = json.loads(gh("api", f"repos/{UPSTREAM}/issues", "--method", "POST", "--input", "-",
+                                        body=json.dumps({"title": title, "body": f"{body}\n\n{marker}"})))["html_url"]
+                except subprocess.CalledProcessError:
+                    url = existing_issue(title, marker)
+                    if not url:
+                        raise
+        except subprocess.CalledProcessError:
+            fails.append("issue lookup or creation failed; check upstream issues before resending")
+    status(sha, name, not fails, "; ".join(fails) or f"published {url}", url or run_url)
+    print(f"{name}: {'; '.join(fails) or 'published'}")
 
 
 def replaced_prs(body):

@@ -6,9 +6,15 @@ The only path from the OpenRune autopilot (`~/Documents/autopilot` on the Mac St
 |---|---|---|
 | `ready/<slug>` | PR title, blank line, PR body (or a reply to maintainers, once the PR is open) | pushes the commit to `pr/<slug>` (never forced while the PR is open: maintainers may push to it; if they did, the request fails with `pr/<slug> moved`), opens the upstream PR from it, or posts the reply on the open one. A new PR whose body has a `Replaces: <upstream PR URL>, …` line closes those PRs (only open ones from the fork) with a link to it: the autopilot stacks its fixes into one PR a day to save upstream CI runs |
 | `comment/<pr>-<id>` | a comment | posts it on upstream PR `<pr>` |
+| `issue/<stable-slug>` | issue title, blank line, issue body | opens an unlabelled follow-up issue on OpenRune/OpenRune-Server, or reuses an open or closed match by title or stable marker; at most one issue request per run |
 | `redteam/<slug>` | anything | nothing: checked only |
 
 Every request gets a commit status `gate/<tag>` on the tagged commit (`passed`, `published <url>`, or what failed, linking the run). Its tag is then deleted. Each run also mirrors upstream `main` to the fork's `main`, which is what the agents branch from.
+
+Issue requests use the same private-text and image checks as comments. The gate checks the tag name too.
+It reads all issue pages before creating, excluding pull requests. A failed create gets one duplicate lookup, never a blind retry.
+Issues have no labels, assignees or private builder-queue entry. Reviewers search for related issues and PRs before requesting one.
+No build runs for an issue-only request. Review comments keep their existing one-comment-per-PR-head limit.
 
 ## Checks
 
@@ -36,7 +42,7 @@ GitHub hasn't run this workflow's schedule since the org was created, so a pm2 j
 
 ## Secrets
 
-- `UPSTREAM_TOKEN`: a classic token of eaglepurerocketgrape with `public_repo`, for opening PRs, commenting and setting statuses.
+- `UPSTREAM_TOKEN`: a classic token of eaglepurerocketgrape with `public_repo`, for opening PRs and follow-up issues, commenting and setting statuses.
 - `FORK_DEPLOY_KEY`: private half of the fork's write deploy key. The fork's ruleset lets only deploy keys update `main`, so the agents' token can't change what they branch from. `pr/**` is open since 2026-12-09 so upstream maintainers can push to our PR branches ("Allow edits by maintainers"); the agents' prompts forbid pushing there, and the gate never force-pushes an open PR's branch.
 
 ## Changing the checks

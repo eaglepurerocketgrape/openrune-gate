@@ -1,10 +1,12 @@
 """python3 -m unittest test_gate: review() on a throwaway repo shaped like the gate's clone (origin/main = upstream)."""
+import json
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from gate import OUTAGE_FAIL, check_fails, dependency_outage, failed_tasks, replaced_prs, review
+from gate import OUTAGE_FAIL, UPSTREAM, check_fails, dependency_outage, failed_tasks, issue, publish, replaced_prs, review
 
 ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t", "PATH": "/usr/bin:/bin:/opt/homebrew/bin"}
 
@@ -237,6 +239,89 @@ class CheckFails(unittest.TestCase):
                          ["assemble failure", "boot skipped"])
         self.assertEqual(check_fails({**self.OK, "tests": "skipped"}, []), ["tests skipped"])
         self.assertEqual(check_fails({**self.OK, "tests": "success", "failed-tests": "[]"}, None), [])
+
+
+class IssueRequests(unittest.TestCase):
+    title = "An unrelated resource is not restored"
+    text = title + "\n\n## Problem\nThe resource stays depleted after the action ends."
+    url = f"https://github.com/{UPSTREAM}/issues/700"
+    marker = "<!-- openrune-review-followup:resource-not-restored -->"
+
+    def run_issue(self, text=None, name="issue/resource-not-restored", responses=None):
+        with patch("gate.git", return_value="a" * 40), patch("gate.tag_message", return_value=text), \
+                patch("gate.gh", side_effect=responses or []) as gh, patch("gate.status") as status:
+            issue("repo", name, "https://example.org/run")
+            return gh, status
+
+    def test_creates_only_an_unlabelled_upstream_issue(self):
+        gh, status = self.run_issue(self.text, responses=["[[]]", json.dumps({"html_url": self.url})])
+        args, kwargs = gh.call_args
+        self.assertEqual(args, ("api", f"repos/{UPSTREAM}/issues", "--method", "POST", "--input", "-"))
+        self.assertEqual(json.loads(kwargs["body"]), {"title": self.title, "body": self.text.split("\n\n", 1)[1] + "\n\n" + self.marker})
+        self.assertEqual(status.call_args.args[2:], (True, f"published {self.url}", self.url))
+
+    def test_reuses_open_closed_and_renamed_issues_across_pages(self):
+        for state, title, body in [("open", self.title, None), ("closed", self.title, ""),
+                                    ("closed", "Renamed by a maintainer", self.marker)]:
+            with self.subTest(state=state, title=title):
+                pages = [[{"title": self.title, "body": "", "html_url": "not-an-issue", "pull_request": {}}],
+                         [{"title": title, "body": body, "state": state, "html_url": self.url}]]
+                gh, status = self.run_issue(self.text, responses=[json.dumps(pages)])
+                self.assertEqual(gh.call_count, 1)
+                self.assertEqual(status.call_args.args[2:], (True, f"published {self.url}", self.url))
+
+    def test_invalid_or_private_requests_never_publish(self):
+        for text, name in [(None, "issue/resource"), ("", "issue/resource"), ("Title only", "issue/resource"),
+                           ("\n\nBody only", "issue/resource"), ("x" * 257 + "\n\nBody", "issue/resource"),
+                           (self.text, "issue/invalid/slug"), (self.text, "issue/openrune-custom"),
+                           (self.text + "\n20261031T154017-df49f48@3581", "issue/resource"),
+                           (self.text + "\nCloses #173", "issue/resource")]:
+            with self.subTest(text=text, name=name):
+                gh, status = self.run_issue(text, name)
+                gh.assert_not_called()
+                self.assertFalse(status.call_args.args[2])
+
+    def test_issue_only_publish_creates_and_consumes_the_request(self):
+        with tempfile.TemporaryDirectory() as root:
+            upstream, fork = str(Path(root, "upstream")), str(Path(root, "fork"))
+            def git(repo, *args):
+                return subprocess.run(["git", "-C", repo, *args], env=ENV, check=True,
+                                      capture_output=True, text=True).stdout.strip()
+            Path(upstream).mkdir()
+            git(upstream, "init", "-q", "-b", "main")
+            Path(upstream, "README").write_text("Base")
+            git(upstream, "add", "README")
+            git(upstream, "commit", "-q", "-m", "Base")
+            git(upstream, "clone", "-q", "--bare", upstream, fork)
+            git(upstream, "tag", "-a", "--cleanup=verbatim", "issue/resource-not-restored", "-m", self.text)
+            git(upstream, "push", "-q", fork, "refs/tags/issue/resource-not-restored")
+            responses = ["[[]]", json.dumps({"html_url": self.url}), "{}"]
+            env = {"RUN_URL": "https://example.org/run", "FORK_DEPLOY_KEY": "unused", "TAG": "", "SHA": ""}
+            with patch.dict("os.environ", env), patch("gate.UPSTREAM_URL", upstream), \
+                    patch("gate.FORK_URL", fork), patch("gate.PUSH_URL", fork), \
+                    patch("gate.gh", side_effect=responses) as gh:
+                publish()
+            payload = json.loads(gh.call_args_list[1].kwargs["body"])
+            self.assertEqual(payload["title"], self.title)
+            self.assertIn(self.marker, payload["body"])
+            self.assertEqual(git(fork, "tag", "--list", "issue/*"), "")
+            self.assertEqual(git(fork, "rev-parse", "main"), git(upstream, "rev-parse", "main"))
+            self.assertIn(f"description=published {self.url}", gh.call_args.args)
+
+    def test_failed_lookup_does_not_create(self):
+        failure = subprocess.CalledProcessError(1, ["gh"])
+        gh, status = self.run_issue(self.text, responses=[failure])
+        self.assertEqual(gh.call_count, 1)
+        self.assertFalse(status.call_args.args[2])
+
+    def test_failed_create_checks_for_success_without_reposting(self):
+        failure = subprocess.CalledProcessError(1, ["gh"])
+        for pages, success in [("[[]]", False),
+                               (json.dumps([[{"title": self.title, "body": "", "html_url": self.url}]]), True)]:
+            with self.subTest(success=success):
+                gh, status = self.run_issue(self.text, responses=["[[]]", failure, pages])
+                self.assertEqual(sum("--method" in call.args for call in gh.call_args_list), 1)
+                self.assertEqual(status.call_args.args[2], success)
 
 
 class ReplacedPrs(unittest.TestCase):
