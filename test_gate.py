@@ -84,6 +84,15 @@ class Review(unittest.TestCase):
         self.commit("content/config.kts", "val a = 1\nval b = 2\r\n", "Mixed endings")
         self.assertEqual(self.tag("Fix", "ready/bad"), ["CRLF in added Kotlin (use LF)"])
 
+    def test_crlf_uses_git_line_numbers_after_embedded_separators(self):
+        base = 'val a = "one\u2028two\fthree"\nval b = 2\r\n'
+        self.commit("content/a.kt", base, "Legacy CRLF")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.commit("content/a.kt", base + "val c = 3\nval d = 4\n", "Add LF")
+        self.assertEqual(self.tag("Fix", "ready/ok"), [])
+        self.commit("content/a.kt", base + "val c = 3\r\n", "Add CRLF")
+        self.assertEqual(self.tag("Fix", "ready/bad"), ["CRLF in added Kotlin (use LF)"])
+
     def test_kotlin_rules_allow_full_symbols_and_program_urls(self):
         self.commit("content/b.kt", 'val s = "seq.human_stage_1"\nrunClientScript(clientscript.bankmain_init)\n'
                     'val u = "https://example.org"\nplayer.mes("Stage $stage")\n', "Fix")

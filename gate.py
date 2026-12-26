@@ -234,7 +234,8 @@ def review(repo, tag):
         text = git(repo, "show", f"{sha}:{p}", keep_eol=True)
         lines = added_line_numbers(repo, base, sha, p)
         if not crlf and "\r\n" in text:
-            crlf = any(n in lines and line.endswith("\r\n") for n, line in enumerate(text.splitlines(keepends=True), 1))
+            # Git counts only LF, not the other separators that str.splitlines() recognizes.
+            crlf = any(n in lines and end[0] == "\r\n" for n, end in enumerate(re.finditer(r"\r?\n", text), 1))
         if p.endswith(".kt"):
             kt.append((text.replace("\r\n", "\n"), lines))
     if crlf:
