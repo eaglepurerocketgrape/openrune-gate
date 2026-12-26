@@ -70,6 +70,20 @@ class Review(unittest.TestCase):
                                            "runClientScript with a numeric id (use a clientscript gameval) in added Kotlin",
                                            "URL in a code comment (sources go in the commit and PR text) in added Kotlin"])
 
+    def test_crlf_conversion_uses_tagged_blob_not_worktree(self):
+        self.commit("content/a.kt", "fun a() = 1\r\n", "Change line endings")
+        Path(self.repo, "content/a.kt").write_text("fun a() = 1\n")
+        self.assertEqual(self.tag("Fix"), ["CRLF in added Kotlin (use LF)"])
+
+    def test_crlf_only_on_new_kotlin_lines(self):
+        self.commit("content/a.kt", "fun a() = 1\r\n", "Legacy CRLF")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.commit("content/a.kt", "fun a() = 1\r\nfun b() = 2\n", "Add LF")
+        self.commit("data.csv", "a,b\r\n", "Other format")
+        self.assertEqual(self.tag("Fix", "ready/ok"), [])
+        self.commit("content/config.kts", "val a = 1\nval b = 2\r\n", "Mixed endings")
+        self.assertEqual(self.tag("Fix", "ready/bad"), ["CRLF in added Kotlin (use LF)"])
+
     def test_kotlin_rules_allow_full_symbols_and_program_urls(self):
         self.commit("content/b.kt", 'val s = "seq.human_stage_1"\nrunClientScript(clientscript.bankmain_init)\n'
                     'val u = "https://example.org"\nplayer.mes("Stage $stage")\n', "Fix")

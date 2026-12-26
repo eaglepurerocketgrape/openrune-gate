@@ -181,12 +181,12 @@ def added_line_numbers(repo, base, sha, path):
             for n in range(int(m[1]), int(m[1]) + int(m[2] or 1))}
 
 
-def git(repo, *args, env=None):
-    r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, env=env)
+def git(repo, *args, env=None, keep_eol=False):
+    r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=not keep_eol, env=env)
     if r.returncode:  # without this a failed push only shows "exit status 128" (2026-12-13: missing deploy key)
         print(f"git {args[0]} failed: {r.stderr.strip()[:300]}")
         r.check_returncode()
-    return r.stdout
+    return r.stdout.decode() if keep_eol else r.stdout
 
 
 def added_text(repo, *diff_args):
@@ -227,8 +227,18 @@ def review(repo, tag):
     # --no-renames: a move lists both paths, so moving a file out of a protected path or into content/ can't hide as an R.
     if md := git(repo, "diff", "--name-only", "--no-renames", "--diff-filter=A", base, sha, "--", "content/*.md").split():
         fails.append("Markdown file in a content module: " + ", ".join(md[:3]))
-    kt = [(git(repo, "show", f"{sha}:{p}"), added_line_numbers(repo, base, sha, p))
-          for p in git(repo, "diff", "--name-only", "--no-renames", "--diff-filter=AM", base, sha, "--", "*.kt").splitlines()]
+    # Upstream's protected root .editorconfig requires LF for all Kotlin sources and scripts.
+    kt = []
+    crlf = False
+    for p in git(repo, "diff", "--name-only", "--no-renames", "--diff-filter=AM", base, sha, "--", "*.kt", "*.kts").splitlines():
+        text = git(repo, "show", f"{sha}:{p}", keep_eol=True)
+        lines = added_line_numbers(repo, base, sha, p)
+        if not crlf and "\r\n" in text:
+            crlf = any(n in lines and line.endswith("\r\n") for n, line in enumerate(text.splitlines(keepends=True), 1))
+        if p.endswith(".kt"):
+            kt.append((text.replace("\r\n", "\n"), lines))
+    if crlf:
+        fails.append("CRLF in added Kotlin (use LF)")
     if any(comment_url_lines(text) & lines for text, lines in kt):
         fails.append(f"{COMMENT_URL} in added Kotlin")
     # Only commands whose onCommand line is added: upstream's own unprotected cheats never block a change.
