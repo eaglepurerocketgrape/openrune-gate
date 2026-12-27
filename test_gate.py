@@ -1,12 +1,13 @@
 """python3 -m unittest test_gate: review() on a throwaway repo shaped like the gate's clone (origin/main = upstream)."""
 import json
+import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from gate import OUTAGE_FAIL, UPSTREAM, check_fails, dependency_outage, failed_tasks, issue, publish, replaced_prs, review
+from gate import OUTAGE_FAIL, UPSTREAM, check_fails, dependency_outage, failed_tasks, issue, open_or_update, pick, publish, replaced_prs, review
 
 ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t", "PATH": "/usr/bin:/bin:/opt/homebrew/bin"}
 
@@ -268,6 +269,50 @@ class CheckFails(unittest.TestCase):
                          ["assemble failure", "boot skipped"])
         self.assertEqual(check_fails({**self.OK, "tests": "skipped"}, []), ["tests skipped"])
         self.assertEqual(check_fails({**self.OK, "tests": "success", "failed-tests": "[]"}, None), [])
+
+
+class ReviewIdentity(unittest.TestCase):
+    def test_comments_request_a_token_without_selecting_a_build(self):
+        tags = {"comment/17-abc": "a"}
+        with patch("gate.remote_tags", return_value=tags), patch("builtins.print") as output:
+            pick()
+            output.assert_called_once_with("comments=true")
+            tags["ready/fix"] = "b"
+            output.reset_mock()
+            pick()
+            self.assertEqual([c.args[0] for c in output.call_args_list], ["comments=true", "tag=ready/fix\nsha=b"])
+
+    def test_only_reviews_and_corrections_use_the_app(self):
+        sent = []
+
+        def run(args, **kwargs):
+            text = ""
+            if args[0] == "gh":
+                env = kwargs.get("env") or os.environ
+                sent.append((" ".join(args[1:3]) if args[1] == "pr" else args[1], env["GH_TOKEN"]))
+                if args[1:3] == ["pr", "list"]:
+                    text = json.dumps([dict(number=18, url="url", headRepositoryOwner={"login": "eaglepurerocketgrape"})])
+            return subprocess.CompletedProcess(args, 0, text)
+
+        def git(repo, *args, **kwargs):
+            if args == ("tag", "--list", "comment/*"):
+                return "comment/17-abc\ncomment/17-abc-correction-issuecomment-1"
+            if args[0] == "for-each-ref":
+                return "tag\0Title\n\nBody"
+            return ""
+
+        env = dict(RUN_URL="run", FORK_DEPLOY_KEY="unused", GH_TOKEN="personal", TAG="", REVIEW_TOKEN="")
+        with patch.dict(os.environ, env), patch("gate.git", side_effect=git), \
+                patch("gate.subprocess.run", side_effect=run), patch("gate.delete_tag") as delete:
+            publish()
+            delete.assert_not_called()
+            self.assertEqual(sent, [])
+            os.environ["REVIEW_TOKEN"] = "review"
+            publish()
+            self.assertEqual(delete.call_count, 2)
+            open_or_update("repo", "ready/fix", "sha", {})
+        self.assertEqual(sent, [("pr comment", "review"), ("api", "personal")] * 2
+                         + [("pr list", "personal"), ("pr comment", "personal")])
 
 
 class IssueRequests(unittest.TestCase):

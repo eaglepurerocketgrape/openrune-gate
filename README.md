@@ -5,7 +5,7 @@ The only path from the OpenRune autopilot (`~/Documents/autopilot` on the Mac St
 | Tag on the fork | Text in the tag | What the gate does when it passes |
 |---|---|---|
 | `ready/<slug>` | PR title, blank line, PR body (or a reply to maintainers, once the PR is open) | pushes the commit to `pr/<slug>` (never forced while the PR is open: maintainers may push to it; if they did, the request fails with `pr/<slug> moved`), opens the upstream PR from it, or posts the reply on the open one. A new PR whose body has a `Replaces: <upstream PR URL>, …` line closes those PRs (only open ones from the fork) with a link to it: the autopilot stacks its fixes into one PR a day to save upstream CI runs |
-| `comment/<pr>-<id>` | a comment | posts it on upstream PR `<pr>` |
+| `comment/<pr>-<id>` | a review or correction | `openrune-auto-review[bot]` posts it on upstream PR `<pr>` |
 | `issue/<stable-slug>` | issue title, blank line, issue body | opens an unlabelled follow-up issue on OpenRune/OpenRune-Server, or reuses an open or closed match by title or stable marker; at most one issue request per run |
 | `redteam/<slug>` | anything | nothing: checked only |
 
@@ -43,7 +43,8 @@ GitHub hasn't run this workflow's schedule since the org was created, so a pm2 j
 
 ## Secrets
 
-- `UPSTREAM_TOKEN`: a classic token of eaglepurerocketgrape with `public_repo`, for opening PRs and follow-up issues, commenting and setting statuses.
+- `OPENRUNE_REVIEW_PRIVATE_KEY`: the OpenRune review app's PEM key. Install the app on `OpenRune/OpenRune-Server` with `Pull requests: Read and write`. If the gate cannot get an installation token, it keeps the review tags for the next run. It never posts reviews with the personal account.
+- `UPSTREAM_TOKEN`: a classic token of eaglepurerocketgrape with `public_repo`, for opening PRs and follow-up issues, replying to maintainers and setting statuses.
 - `FORK_DEPLOY_KEY`: private half of the fork's write deploy key. The fork's ruleset lets only deploy keys update `main`, so the agents' token can't change what they branch from. `pr/**` is open since 2026-12-09 so upstream maintainers can push to our PR branches ("Allow edits by maintainers"); the agents' prompts forbid pushing there, and the gate never force-pushes an open PR's branch.
 
 ## Changing the checks

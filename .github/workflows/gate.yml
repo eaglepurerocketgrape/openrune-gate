@@ -19,6 +19,7 @@ jobs:
     outputs:
       tag: ${{ steps.pick.outputs.tag }}
       sha: ${{ steps.pick.outputs.sha }}
+      comments: ${{ steps.pick.outputs.comments }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -212,10 +213,24 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
+        id: checkout
         with:
           persist-credentials: false
+      - name: Get the OpenRune review token
+        id: review
+        if: needs.pick.outputs.comments == 'true'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: Iv23liSLFbaJ5VPqxR79
+          private-key: ${{ secrets.OPENRUNE_REVIEW_PRIVATE_KEY }}
+          owner: OpenRune
+          repositories: OpenRune-Server
+          permission-pull-requests: write
       - run: python3 gate.py publish
+        # A failed app login must not block PRs, issues or the fork mirror.
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         env:
+          REVIEW_TOKEN: ${{ steps.review.outcome == 'success' && steps.review.outputs.token || '' }}
           GH_TOKEN: ${{ secrets.UPSTREAM_TOKEN }}
           FORK_DEPLOY_KEY: ${{ secrets.FORK_DEPLOY_KEY }}
           TAG: ${{ needs.pick.outputs.tag }}
