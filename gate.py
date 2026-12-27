@@ -2,7 +2,7 @@
 """The OpenRune autopilot's gate: the only thing that writes to OpenRune/OpenRune-Server.
 
 Agents push request tags to the fork; this runs in GitHub Actions (gate.yml) and publishes what passes.
-  pick              first ready/ or redteam/ tag on the fork, as GITHUB_OUTPUT lines tag= and sha=
+  pick              report pending comments and the first ready/ or redteam/ tag to GitHub Actions
   publish           mirror upstream main, post comment/ and issue/ tags, publish or reject the picked tag
   review DIR TAG    print what review() finds in a local clone (for testing)
   failed-tests DIR  JSON list of the tests gradle recorded as failed under DIR
@@ -281,14 +281,17 @@ def remote_tags(prefixes):
 
 
 def pick():
-    tags = remote_tags(["ready", "redteam"])
+    tags = remote_tags(["ready", "redteam", "comment"])
+    if any(t.startswith("comment/") for t in tags):
+        print("comments=true")
+        tags = {t: sha for t, sha in tags.items() if not t.startswith("comment/")}
     if tags:
         name = sorted(tags, key=lambda t: (not t.startswith("ready/"), t))[0]
         print(f"tag={name}\nsha={tags[name]}")
 
 
-def gh(*args, body=None):
-    r = subprocess.run(["gh", *args], input=body, capture_output=True, text=True)
+def gh(*args, body=None, env=None):
+    r = subprocess.run(["gh", *args], input=body, capture_output=True, text=True, env=env)
     if r.returncode:
         print(f"gh {args[0]} {args[1]} failed: {r.stderr.strip()[:300]}")
         r.check_returncode()
@@ -401,6 +404,7 @@ def status(sha, context, ok, description, url):
 
 def publish():
     run_url, tag, sha = os.environ["RUN_URL"], os.environ.get("TAG", ""), os.environ.get("SHA", "")
+    review_token = os.environ.pop("REVIEW_TOKEN", "")
     with tempfile.TemporaryDirectory() as tmp:
         key = os.path.join(tmp, "key")
         with open(key, "w") as f:
@@ -415,7 +419,10 @@ def publish():
             "+refs/tags/redteam/*:refs/tags/redteam/*", "+refs/tags/issue/*:refs/tags/issue/*")
 
         for name in git(repo, "tag", "--list", "comment/*").split():
-            comment(repo, name, run_url)
+            if not review_token:
+                print("No review token. Leaving comment tags for the next run.")
+                break
+            comment(repo, name, run_url, review_token)
             delete_tag(repo, name, env)
 
         for name in git(repo, "tag", "--list", "issue/*").split()[:1]:
@@ -465,7 +472,7 @@ def delete_tag(repo, name, env):
     git(repo, "push", "-q", f"--force-with-lease=refs/tags/{name}:{old}", PUSH_URL, f":refs/tags/{name}", env=env)
 
 
-def comment(repo, name, run_url):
+def comment(repo, name, run_url, review_token):
     """comment/<pr>-<anything>: post the tag text on upstream PR <pr>."""
     sha = git(repo, "rev-parse", f"refs/tags/{name}^{{commit}}").strip()
     m = re.fullmatch(r"comment/(\d+)-[\w.-]+", name)
@@ -475,7 +482,8 @@ def comment(repo, name, run_url):
     url = run_url
     if not fails:
         try:
-            url = gh("pr", "comment", m.group(1), "-R", UPSTREAM, "--body-file", "-", body=msg).strip() or run_url
+            url = gh("pr", "comment", m.group(1), "-R", UPSTREAM, "--body-file", "-", body=msg,
+                     env={**os.environ, "GH_TOKEN": review_token}).strip() or run_url
         except subprocess.CalledProcessError as e:
             fails.append(f"posting failed: {(e.stderr or '').strip()[:80]}")
     status(sha, name, not fails, "; ".join(fails) or f"posted {url}", url)
