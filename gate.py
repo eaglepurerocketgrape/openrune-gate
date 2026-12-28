@@ -3,7 +3,7 @@
 
 Agents push request tags to the fork; this runs in GitHub Actions (gate.yml) and publishes what passes.
   pick              report pending comments and the first ready/ or redteam/ tag to GitHub Actions
-  publish           mirror upstream main, post comment/ and issue/ tags, publish or reject the picked tag
+  publish           mirror upstream main, post comment/, issue/ and fixed/ tags, publish or reject the picked tag
   review DIR TAG    print what review() finds in a local clone (for testing)
   failed-tests DIR  JSON list of the tests gradle recorded as failed under DIR
   failed-tasks DIR LOG  JSON list of the tasks LOG reports as failed, less test tasks DIR's JUnit XML explains
@@ -416,7 +416,8 @@ def publish():
         # The fork's main mirrors upstream so agents' branches (based on it) never carry workflow changes they can't push.
         git(repo, "push", "-q", "--force", PUSH_URL, "origin/main:refs/heads/main", env=env)
         git(repo, "fetch", "-q", FORK_URL, "+refs/tags/comment/*:refs/tags/comment/*", "+refs/tags/ready/*:refs/tags/ready/*",
-            "+refs/tags/redteam/*:refs/tags/redteam/*", "+refs/tags/issue/*:refs/tags/issue/*")
+            "+refs/tags/redteam/*:refs/tags/redteam/*", "+refs/tags/issue/*:refs/tags/issue/*",
+            "+refs/tags/fixed/*:refs/tags/fixed/*")
 
         for name in git(repo, "tag", "--list", "comment/*").split():
             if not review_token:
@@ -427,6 +428,10 @@ def publish():
 
         for name in git(repo, "tag", "--list", "issue/*").split()[:1]:
             issue(repo, name, run_url)
+            delete_tag(repo, name, env)
+
+        for name in git(repo, "tag", "--list", "fixed/*").split()[:1]:
+            fixed(repo, name, run_url)
             delete_tag(repo, name, env)
 
         if tag:
@@ -528,6 +533,38 @@ def issue(repo, name, run_url):
             fails.append("issue lookup or creation failed; check upstream issues before resending")
     status(sha, name, not fails, "; ".join(fails) or f"published {url}", url or run_url)
     print(f"{name}: {'; '.join(fails) or 'published'}")
+
+
+def fixed(repo, name, run_url):
+    """fixed/<issue>: say on one of our open upstream issues that main fixed it at the tagged commit, then close it."""
+    sha = git(repo, "rev-parse", f"refs/tags/{name}^{{commit}}").strip()
+    m = re.fullmatch(r"fixed/(\d+)", name)
+    msg = (tag_message(repo, name) or "").strip()
+    fails = ["tag name must be fixed/<issue number>"] if not m else ["tag is not annotated (no text)"] if not msg else \
+        text_fails("fixed", msg, True)
+    if not fails:
+        try:
+            git(repo, "merge-base", "--is-ancestor", sha, "origin/main")
+        except subprocess.CalledProcessError:
+            fails.append("tagged commit is not on upstream main")
+    url = run_url
+    if not fails:
+        try:
+            i = json.loads(gh("api", f"repos/{UPSTREAM}/issues/{m[1]}"))
+            # Only our own open issues: the gate never closes a maintainer's or another contributor's issue.
+            if "pull_request" in i or i["state"] != "open" or i["user"]["login"] != FORK.split("/")[0]:
+                fails.append("not an open issue opened by the fork's owner")
+            else:
+                text = f"Fixed on main in https://github.com/{UPSTREAM}/commit/{sha}.\n\n{msg}"
+                gh("api", f"repos/{UPSTREAM}/issues/{m[1]}/comments", "--method", "POST", "--input", "-",
+                   body=json.dumps({"body": text}))
+                gh("api", f"repos/{UPSTREAM}/issues/{m[1]}", "--method", "PATCH", "-f", "state=closed",
+                   "-f", "state_reason=completed")
+                url = i["html_url"]
+        except subprocess.CalledProcessError:
+            fails.append("issue lookup, comment or close failed; check the issue before resending")
+    status(sha, name, not fails, "; ".join(fails) or f"closed {url}", url)
+    print(f"{name}: {'; '.join(fails) or 'closed'}")
 
 
 def replaced_prs(body):
