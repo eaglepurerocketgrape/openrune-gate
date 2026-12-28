@@ -247,6 +247,17 @@ class CheckFails(unittest.TestCase):
                                    f"   > Read timed out{newline}")
                     self.assertTrue(dependency_outage(str(log)))
 
+    def test_jvm_memory_fault_is_an_outage(self):
+        with tempfile.TemporaryDirectory() as root:
+            log = Path(root, "tests.log")
+            log.write_text("AccountSaveCoherenceTest > initializationError FAILED\n"
+                           "    java.lang.IllegalStateException: Failed to pre-encode JS5 responses\n"
+                           "        Caused by:\n"
+                           "        java.lang.InternalError: a fault occurred in an unsafe memory access operation\n")
+            self.assertTrue(dependency_outage(str(log)))
+            log.write_text("FooTest > bar FAILED\n    java.nio.BufferOverflowException\n")
+            self.assertFalse(dependency_outage(str(log)))
+
     def test_task_and_test_timeouts_are_not_download_outages(self):
         with tempfile.TemporaryDirectory() as root:
             log = Path(root, "task.log")

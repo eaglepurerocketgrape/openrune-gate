@@ -7,7 +7,7 @@ Agents push request tags to the fork; this runs in GitHub Actions (gate.yml) and
   review DIR TAG    print what review() finds in a local clone (for testing)
   failed-tests DIR  JSON list of the tests gradle recorded as failed under DIR
   failed-tasks DIR LOG  JSON list of the tasks LOG reports as failed, less test tasks DIR's JUnit XML explains
-  dependency-outage LOG...  "true" when a LOG shows a repository refusing a download (HTTP 429 or 5xx), else empty
+  dependency-outage LOG...  "true" when a LOG shows a repository refusing a download (HTTP 429 or 5xx) or a JVM memory fault, else empty
 """
 import json
 import os
@@ -331,14 +331,16 @@ def failed_tasks(root, log):
     return [t for t in found if t not in explained]
 
 
-# Branch code could print these download errors too; that buys at most one retry.
+# Branch code could print these errors too; that buys at most one retry. The JVM fault is a mapped file failing under
+# the runner (stack-20261228: cache preload in AccountSaveCoherenceTest), not code: bad data throws BufferOverflowException.
 OUTAGE = re.compile(
     r"Could not (?:GET|HEAD) '[^'\r\n]+'\.(?: Received status code (?:429|5\d\d) from server"
-    r"|\r?\n[ \t]*> Read timed out[ \t]*\r?$)", re.M)
+    r"|\r?\n[ \t]*> Read timed out[ \t]*\r?$)"
+    r"|java\.lang\.InternalError: a fault occurred in an unsafe memory access operation", re.M)
 
 
 def dependency_outage(*logs):
-    """Whether a Gradle dependency download failed with a repository error or read timeout."""
+    """Whether a Gradle dependency download failed with a repository error or read timeout, or a JVM hit a memory fault."""
     for log in logs:
         if os.path.isfile(log):
             with open(log, errors="replace") as f:
@@ -374,7 +376,7 @@ def check_fails(outcomes, baseline, baseline_tasks=()):
 
 
 NO_BASELINE = "tests failure; no baseline to compare with"
-OUTAGE_FAIL = "dependency download failed (HTTP 429/5xx or read timeout), not a code failure"
+OUTAGE_FAIL = "dependency download failed (HTTP 429/5xx or read timeout) or JVM memory fault, not a code failure"
 
 
 def unfinished_job(outcomes, checks):
