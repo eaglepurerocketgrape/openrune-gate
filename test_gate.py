@@ -73,6 +73,14 @@ class Review(unittest.TestCase):
                                            "runClientScript with a numeric id (use a clientscript gameval) in added Kotlin",
                                            "URL in a code comment (sources go in the commit and PR text) in added Kotlin"])
 
+    def test_const_val_names_on_added_lines(self):
+        self.commit("api/config/src/main/kotlin/Constants.kt", "const val dm_default = 1\n", "Legacy holder")
+        self.commit("content/a.kt", "private const val MAX_HITS = 3\nval started = 1\n", "Fix")
+        self.assertEqual(self.tag("Fix", "ready/ok"), [])
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.commit("content/a.kt", "private const val MAX_HITS = 3\nconst val Started = 1\n", "Fix")
+        self.assertEqual(self.tag("Fix", "ready/bad"), ["const val not in SCREAMING_SNAKE_CASE in added Kotlin"])
+
     def test_crlf_conversion_uses_tagged_blob_not_worktree(self):
         self.commit("content/a.kt", "fun a() = 1\r\n", "Change line endings")
         Path(self.repo, "content/a.kt").write_text("fun a() = 1\n")
