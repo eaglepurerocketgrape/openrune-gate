@@ -48,6 +48,23 @@ KOTLIN = [
     (re.compile(r"\bAttributeKey<\s*(?:Int|Long|Short|Byte|Boolean)\??\s*>"), "primitive AttributeKey (basic state goes in varbits/varps)"),
     (re.compile(r"//\s*(?:shortcut|ponytail):", re.I), "shortcut:/ponytail: comment (use TODO: or UNVERIFIED:)"),
 ]
+CONST_VAL = re.compile(r"\bconst\s+val\s+(\w+)")
+CONST_FAIL = "const val not in SCREAMING_SNAKE_CASE"
+# Upstream AGENTS.md "Naming" documents this file as a lowercase legacy holder inherited from RSMod.
+CONST_LEGACY = ":(exclude)api/config/*/Constants.kt"
+
+
+def lowercase_consts(kotlin):
+    """`const val` names that are not uppercase letters, digits and underscores starting with a letter.
+
+    >>> lowercase_consts("const val Started = 1\\nprivate const val MAX_HITS = 3\\ninternal const val bad_2 = 2")
+    ['Started', 'bad_2']
+    >>> lowercase_consts("private const val MAX_HITS = 3\\nconst val X2 = 1\\nval started = 1")
+    []
+    """
+    return [n for n in CONST_VAL.findall(kotlin) if not re.fullmatch(r"[A-Z][A-Z0-9_]*", n)]
+
+
 QUEST_KEY = re.compile(r'"(quest_[a-z0-9_]+)"')
 SYMBOL_ALIAS = re.compile(r"\bva[lr]\s+(\w+)\s*(?::\s*String\??\s*)?=\s*[^\n]*(?:\binternalName|getReverseMapping\([^)\n]*\))\s*$", re.M)
 # New gameplay lookup tables belong in cache enums/dbtables (AGENTS.md); tests and tools live outside src/main/resources.
@@ -254,6 +271,8 @@ def review(repo, tag):
     messages = git(repo, "log", "--format=%B%x00", f"{base}..{sha}")
     fails = text_fails("tag text", msg, True) + text_fails("commit messages", messages, True) \
         + text_fails("added lines", added, False) + [f"{what} in added Kotlin" for pat, what in KOTLIN if pat.search(added_kt)]
+    if lowercase_consts(added_text(repo, base, sha, "--", "*.kt", CONST_LEGACY)):
+        fails.append(f"{CONST_FAIL} in added Kotlin")
     if long := long_body_lines(messages):
         fails.append(f"{long} commit body line(s) over 72 chars")
     # --no-renames: a move lists both paths, so moving a file out of a protected path or into content/ can't hide as an R.
