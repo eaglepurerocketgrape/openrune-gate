@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from gate import OUTAGE_FAIL, UPSTREAM, check_fails, dependency_outage, failed_tasks, issue, open_or_update, pick, publish, replaced_prs, review
+from gate import OUTAGE_FAIL, UPSTREAM, check_fails, dependency_outage, failed_tasks, fixed, issue, open_or_update, pick, publish, replaced_prs, review
 
 ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t", "PATH": "/usr/bin:/bin:/opt/homebrew/bin"}
 
@@ -396,6 +396,51 @@ class IssueRequests(unittest.TestCase):
                 gh, status = self.run_issue(self.text, responses=["[[]]", failure, pages])
                 self.assertEqual(sum("--method" in call.args for call in gh.call_args_list), 1)
                 self.assertEqual(status.call_args.args[2], success)
+
+
+class FixedRequests(unittest.TestCase):
+    sha = "b" * 40
+    text = "`HitRules` now floors damage instead of rerolling it."
+    issue_json = {"state": "open", "user": {"login": "eaglepurerocketgrape"},
+                  "html_url": f"https://github.com/{UPSTREAM}/issues/449"}
+
+    def run_fixed(self, text=None, name="fixed/449", issue=None, on_main=True):
+        def git(repo, *args):
+            if args[0] == "merge-base" and not on_main:
+                raise subprocess.CalledProcessError(1, ["git"])
+            return self.sha
+        responses = [json.dumps(issue or self.issue_json), "{}", "{}"]
+        with patch("gate.git", side_effect=git), patch("gate.tag_message", return_value=text), \
+                patch("gate.gh", side_effect=responses) as gh, patch("gate.status") as status:
+            fixed("repo", name, "https://example.org/run")
+            return gh, status
+
+    def test_comments_the_commit_and_closes_our_issue(self):
+        gh, status = self.run_fixed(self.text)
+        comment, close = gh.call_args_list[1:]
+        self.assertEqual(comment.args[1], f"repos/{UPSTREAM}/issues/449/comments")
+        self.assertEqual(json.loads(comment.kwargs["body"])["body"],
+                         f"Fixed on main in https://github.com/{UPSTREAM}/commit/{self.sha}.\n\n{self.text}")
+        self.assertIn("state=closed", close.args)
+        self.assertEqual(status.call_args.args[2:], (True, f"closed {self.issue_json['html_url']}", self.issue_json["html_url"]))
+
+    def test_never_touches_other_issues_or_unmerged_commits(self):
+        for kwargs in [dict(issue={**self.issue_json, "user": {"login": "maintainer"}}),
+                       dict(issue={**self.issue_json, "state": "closed"}),
+                       dict(issue={**self.issue_json, "pull_request": {}}),
+                       dict(on_main=False)]:
+            with self.subTest(**{k: str(v) for k, v in kwargs.items()}):
+                gh, status = self.run_fixed(self.text, **kwargs)
+                self.assertLessEqual(gh.call_count, 1)
+                self.assertFalse(status.call_args.args[2])
+
+    def test_invalid_or_private_requests_never_post(self):
+        for text, name in [(None, "fixed/449"), ("  ", "fixed/449"), (self.text, "fixed/abc"),
+                           (self.text + " See #12.", "fixed/449"), (self.text + " 20261031T154017-df49f48@3581", "fixed/449")]:
+            with self.subTest(text=text, name=name):
+                gh, status = self.run_fixed(text, name)
+                gh.assert_not_called()
+                self.assertFalse(status.call_args.args[2])
 
 
 class ReplacedPrs(unittest.TestCase):
