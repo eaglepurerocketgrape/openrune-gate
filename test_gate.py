@@ -181,6 +181,40 @@ class Review(unittest.TestCase):
         self.assertEqual(self.tag("Fix", "ready/bad"),
                          ["new TSV gameplay table in a content module (use cache pack enums or dbtables): content/m/src/main/resources/m/hazards.tsv"])
 
+    def test_cs2_added_or_modified_is_flagged_unchanged_and_deleted_are_not(self):
+        self.commit("content/p/pack/cs2/old.cs2", "a\n", "Base script")
+        self.commit("content/p/pack/cs2/gone.cs2", "a\n", "Base script 2")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("rm", "-q", "content/p/pack/cs2/gone.cs2")
+        self.git("commit", "-q", "-m", "Delete")
+        self.assertEqual(self.tag("Fix", "ready/ok"), [])
+        self.commit("content/p/pack/cs2/old.cs2", "b\n", "Edit")
+        self.assertEqual(self.tag("Fix", "ready/bad"),
+                         ["CS2 client script added or modified (client scripts belong in OpenRune/OpenRune-FileStore): content/p/pack/cs2/old.cs2"])
+
+    def test_direct_rscm_reverse_lookup_in_new_content_code(self):
+        self.commit("content/old.kt", "val a = RSCM.getReverseMapping(T, 1)\n", "Old call")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.commit("content/old.kt", "val a = RSCM.getReverseMapping(T, 1)\nval b = 2\n", "Unrelated edit")
+        self.commit("content/m/src/test/kotlin/T.kt", "val t = RSCM.getReverseMapping(T, 1)\n", "Test use")
+        self.commit("content/n.kt", "val n = obj.gameval\nfun getReverseMapping(x: Int) = x\nval m = getReverseMapping(1)\n", "Local fun")
+        self.assertEqual(self.tag("Fix", "ready/ok"), [])
+        self.commit("content/p.kt", "import org.rsmod.RSCM.getReverseMapping as rev\nval n = rev(T, 1)\n", "Alias")
+        self.assertEqual(self.tag("Fix", "ready/bad"),
+                         ["direct RSCM.getReverseMapping call in content (first lookup scans the table; use typed APIs or the definition's gameval) in added Kotlin"])
+
+    def test_newly_duplicated_item_overlay(self):
+        item = '[[item]]\nid = "obj.dart"\ninherit = "obj.dart"\n[item.params]\n"param.x" = 1\n\n'
+        pack = "content/o/pack/src/main/resources/pack/configs/dart.toml"
+        self.commit(".data/raw-cache/server/items.toml", item + '[[item]]\nid = "obj.old"\n\n', "Base items")
+        self.commit("content/o/pack/src/main/resources/pack/configs/old.toml", '[[item]]\nid = "obj.old"\n', "Base dup")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.commit("content/o/pack/src/main/resources/pack/configs/other.toml", '[[item]]\nid = "obj.fresh"\n', "Unique")
+        self.assertEqual(self.tag("Fix", "ready/ok"), [])
+        self.commit(pack, item, "Same overlay again")
+        self.assertEqual(self.tag("Fix", "ready/bad"),
+                         [f"duplicate item overlay (the packer keeps only the last): obj.dart in .data/raw-cache/server/items.toml, {pack}"])
+
     def test_commit_body_wrapped_at_72(self):
         trailer = "Co-authored-by: Alex Perrin <44126061+AlexPerrin@users.noreply.github.com>"
         self.commit("content/b.kt", "fun b() = 2\n", "Fix\n\n" + "w" * 72 + "\nhttps://oldschool.runescape.wiki/w/" + "x" * 60

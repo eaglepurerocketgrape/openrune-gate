@@ -53,6 +53,13 @@ SYMBOL_ALIAS = re.compile(r"\bva[lr]\s+(\w+)\s*(?::\s*String\??\s*)?=\s*[^\n]*(?
 # New gameplay lookup tables belong in cache enums/dbtables (AGENTS.md); tests and tools live outside src/main/resources.
 NEW_TSV = re.compile(r"^content/.+/src/main/resources/.+\.tsv$", re.I)
 NEW_TSV_FAIL = "new TSV gameplay table in a content module (use cache pack enums or dbtables)"
+CS2_FAIL = "CS2 client script added or modified (client scripts belong in OpenRune/OpenRune-FileStore)"
+RSCM_REVERSE_FAIL = "direct RSCM.getReverseMapping call in content (first lookup scans the table; use typed APIs or the definition's gameval)"
+CONTENT_MAIN_KT = ("--", "content/*.kt", ":(exclude)content/*/src/test/*")
+# The packer keeps only the last server [[item]] overlay per id; these are the files it reads.
+ITEM_FILE = re.compile(r"^(?:\.data/raw-cache/server/items\.toml|content/.+/pack/src/main/resources/pack/.+\.toml)$")
+ITEM_BLOCK = re.compile(r"^\[\[item\]\][ \t]*\n(.*?)(?=^\[|\Z)", re.M | re.S)
+ITEM_ID = re.compile(r'^id\s*=\s*"([^"\n]+)"', re.M)
 UNPREFIXED_COMPARE = "internalName compared with an unprefixed symbol (always obj./npc./...; use isType)"
 
 
@@ -176,6 +183,31 @@ def bad_quest_keys(added, dbrows):
                    for k in QUEST_KEY.findall(line) if k not in dbrows})
 
 
+def duplicate_items(repo, rev):
+    """{item id: paths defining it} for ids with more than one server [[item]] overlay at `rev`."""
+    defs = {}
+    for p in git(repo, "ls-tree", "-r", "--name-only", rev).splitlines():
+        if ITEM_FILE.match(p):
+            for block in ITEM_BLOCK.findall(git(repo, "show", f"{rev}:{p}")):
+                if m := ITEM_ID.search(block):
+                    defs.setdefault(m[1], []).append(p)
+    return {i: ps for i, ps in defs.items() if len(ps) > 1}
+
+
+def reverse_lookup_added(text, added):
+    """New direct RSCM.getReverseMapping calls (also bare or aliased when the file imports it).
+
+    >>> reverse_lookup_added("import a.RSCM.getReverseMapping as rev\\n", "val n = rev(RSCMType.OBJ, id)")
+    True
+    >>> reverse_lookup_added("", "val n = getReverseMapping(t, id)")
+    False
+    """
+    names = [r"\bRSCM\.getReverseMapping"]
+    if m := re.search(r"^import\s+[\w.]*RSCM\.getReverseMapping(?:\s+as\s+(\w+))?\s*$", text, re.M):
+        names.append(rf"(?<![\w.]){m[1] or 'getReverseMapping'}")
+    return bool(re.search(rf"(?:{'|'.join(names)})\s*\(", added))
+
+
 def added_line_numbers(repo, base, sha, path):
     return {n for m in re.finditer(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", git(repo, "diff", "-U0", base, sha, "--", path), re.M)
             for n in range(int(m[1]), int(m[1]) + int(m[2] or 1))}
@@ -251,6 +283,14 @@ def review(repo, tag):
     if tsv := [c[-1] for c in (l.split("\t") for l in git(repo, "diff", "--name-status", "-M", base, sha).splitlines())
                if c[0] == "A" and NEW_TSV.match(c[-1])]:
         fails.append(f"{NEW_TSV_FAIL}: " + ", ".join(tsv[:3]))
+    if cs2 := git(repo, "diff", "--name-only", "--no-renames", "--diff-filter=AM", base, sha, "--", "*.cs2").split():
+        fails.append(f"{CS2_FAIL}: " + ", ".join(cs2[:3]))
+    if any(reverse_lookup_added(git(repo, "show", f"{sha}:{p}"), added_text(repo, base, sha, "--", p))
+           for p in git(repo, "diff", "--name-only", "--no-renames", "--diff-filter=AM", base, sha, *CONTENT_MAIN_KT).splitlines()):
+        fails.append(f"{RSCM_REVERSE_FAIL} in added Kotlin")
+    if new := {i: ps for i, ps in duplicate_items(repo, sha).items() if i not in duplicate_items(repo, base)}:
+        fails.append("duplicate item overlay (the packer keeps only the last): "
+                     + "; ".join(f"{i} in {', '.join(ps)}" for i, ps in list(new.items())[:3]))
     bad = [p for p in git(repo, "diff", "--name-only", "--no-renames", base, sha).splitlines() if PROTECTED.match(p)]
     if bad:
         fails.append("protected paths: " + ", ".join(bad[:5]) + (" …" if len(bad) > 5 else ""))
