@@ -218,11 +218,26 @@ def reverse_lookup_added(text, added):
     True
     >>> reverse_lookup_added("", "val n = getReverseMapping(t, id)")
     False
+    >>> reverse_lookup_added("import dev.openrune.rscm.RSCM as Rscm\\n", "x = Rscm.getReverseMapping(t, id)")
+    True
+    >>> reverse_lookup_added("", "with(RSCM) { getReverseMapping(t, id) }")
+    True
+    >>> reverse_lookup_added("", "f(RSCM::getReverseMapping)")
+    True
+    >>> reverse_lookup_added("", "RSCM\\n    .getReverseMapping(t, id)")
+    True
+    >>> reverse_lookup_added("", "Rscm.getReverseMapping(t, id)")
+    False
+    >>> reverse_lookup_added("", "with(other) { getReverseMapping(t) }")
+    False
     """
-    names = [r"\bRSCM\.getReverseMapping"]
+    recv = ["RSCM"] + re.findall(r"^import\s+[\w.]*\bRSCM\s+as\s+(\w+)\s*$", text, re.M)
+    r = "(?<![\\w.])(?:" + "|".join(recv) + ")"
+    names = [rf"{r}\s*\.\s*getReverseMapping\s*\(", rf"{r}\s*::\s*getReverseMapping\b",
+             rf"\bwith\s*\(\s*{r}\s*\)\s*\{{[^}}]*?(?<![\w.])getReverseMapping\s*\("]  # shortcut: with-block scan stops at the first `}}`
     if m := re.search(r"^import\s+[\w.]*RSCM\.getReverseMapping(?:\s+as\s+(\w+))?\s*$", text, re.M):
-        names.append(rf"(?<![\w.]){m[1] or 'getReverseMapping'}")
-    return bool(re.search(rf"(?:{'|'.join(names)})\s*\(", added))
+        names.append(rf"(?<![\w.]){m[1] or 'getReverseMapping'}\s*\(")
+    return any(re.search(n, added) for n in names)
 
 
 def added_line_numbers(repo, base, sha, path):

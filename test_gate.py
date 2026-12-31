@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from gate import OUTAGE_FAIL, UPSTREAM, check_fails, dependency_outage, failed_tasks, fixed, issue, open_or_update, pick, publish, replaced_prs, review
+from gate import OUTAGE_FAIL, UPSTREAM, check_fails, dependency_outage, failed_tasks, fixed, issue, open_or_update, pick, publish, replaced_prs, reverse_lookup_added, review
 
 ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t", "PATH": "/usr/bin:/bin:/opt/homebrew/bin"}
 
@@ -210,6 +210,26 @@ class Review(unittest.TestCase):
         self.commit("content/p.kt", "import org.rsmod.RSCM.getReverseMapping as rev\nval n = rev(T, 1)\n", "Alias")
         self.assertEqual(self.tag("Fix", "ready/bad"),
                          ["direct RSCM.getReverseMapping call in content (first lookup scans the table; use typed APIs or the definition's gameval) in added Kotlin"])
+
+    def test_rscm_reverse_lookup_forms(self):
+        alias = "import dev.openrune.rscm.RSCM as Rscm\n"
+        for text, added in [
+            (alias, "loot.item = Rscm.getReverseMapping(RSCMType.OBJ, id)"),
+            ("", "with(RSCM) { getReverseMapping(T, 1) }"),
+            (alias, "with(Rscm) {\n  getReverseMapping(T, 1)\n}"),
+            ("", "ids.map(RSCM::getReverseMapping)"),
+            (alias, "ids.map(Rscm::getReverseMapping)"),
+            ("", "val n = RSCM\n    .getReverseMapping(T, 1)"),
+        ]:
+            self.assertTrue(reverse_lookup_added(text, added), added)
+        for text, added in [
+            ("", "Rscm.getReverseMapping(T, 1)"),  # alias not imported
+            ("", "with(other) { getReverseMapping(T, 1) }"),
+            ("", "other.getReverseMapping(T, 1)"),
+            (alias, "other.getReverseMapping(T, 1)"),
+            ("", "val x = RSCM.getMapping(T)"),
+        ]:
+            self.assertFalse(reverse_lookup_added(text, added), added)
 
     def test_newly_duplicated_item_overlay(self):
         item = '[[item]]\nid = "obj.dart"\ninherit = "obj.dart"\n[item.params]\n"param.x" = 1\n\n'
